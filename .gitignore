@@ -3,8 +3,9 @@ mcp-hub
 bin/
 sandbox-worker/target/
 
-# Runtime logs
+# Runtime logs and engagement workspaces
 .mcp-hub/
+engagements/
 
 # Environment & secrets
 .env

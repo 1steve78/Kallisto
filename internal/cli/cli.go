@@ -56,6 +56,9 @@ func process(arg []string) (string, error) {
 	case "servers":
 		return runServers(cfg, rest[1:])
 
+	case "doctor":
+		return runDoctor(cfg, rest[1:])
+
 	default:
 		return printHelp(), fmt.Errorf("unknown command: %s", rest[0])
 	}
@@ -160,6 +163,7 @@ Commands:
   models    List available Ollama models
   chat      Start a chat session (--model, -m)
   servers   Inspect configured MCP servers (--no-connect, --tools, --json, --timeout)
+  doctor    Verify config, host workspace mount, and sandbox worker health (--json, --timeout)
   help      Show this help message`
 }
 

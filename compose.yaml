@@ -1,0 +1,68 @@
+services:
+  ollama:
+    image: ollama/ollama@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+    networks:
+      - hub-net
+    ports:
+      - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    restart: unless-stopped
+
+  sandbox:
+    build:
+      context: ./sandbox-worker
+      dockerfile: Dockerfile
+      args:
+        INSTALL_RECON_APT: ${INSTALL_RECON_APT:-false}
+        INSTALL_PD_TOOLS: ${INSTALL_PD_TOOLS:-false}
+        INSTALL_EXPLOITDB: ${INSTALL_EXPLOITDB:-false}
+        INSTALL_BROWSER: ${INSTALL_BROWSER:-false}
+        WORKER_SHA256: ${WORKER_SHA256:-}
+    init: true
+    networks:
+      - sandbox-net
+    ports:
+      - "127.0.0.1:${SANDBOX_PORT:-8080}:8080"
+    volumes:
+      - "./engagements/${ENGAGEMENT_ID:-default}/workspace:/workspace"
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - NET_BIND_SERVICE
+      - SYS_PTRACE
+      - SETUID
+      - SETGID
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - KILL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${SANDBOX_MEM_LIMIT:-2g}
+    pids_limit: ${SANDBOX_PIDS_LIMIT:-256}
+    environment:
+      SANDBOX_WORKSPACE: /workspace
+      SANDBOX_LISTEN_ADDR: 0.0.0.0:8080
+      SANDBOX_SHELL: /bin/bash
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 && grep -q '200 OK' <&3"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+
+networks:
+  hub-net:
+    driver: bridge
+  sandbox-net:
+    driver: bridge
+
+volumes:
+  ollama-data:

@@ -6,6 +6,11 @@ ollama:
   base_url: "http://localhost:11434"
   default_model: "qwen3:1.7b"
   timeout_seconds: 180
+
+sandbox:
+  worker_url: "http://127.0.0.1:8080"
+  engagement_id: "default"
+  timeout_seconds: 5
   
 mcp_servers:
   - name: filesystem

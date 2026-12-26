@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -15,11 +16,19 @@ type Config struct {
 	App        AppConfig         `yaml:"app"`
 	Ollama     OllamaConfig      `yaml:"ollama"`
 	Logging    LoggingConfig     `yaml:"logging"`
+	Sandbox    SandboxConfig     `yaml:"sandbox"`
 	MCPServers []MCPServerConfig `yaml:"mcp_servers"`
 }
 
 type LoggingConfig struct {
 	AuditFile string `yaml:"audit_file"`
+}
+
+type SandboxConfig struct {
+	WorkerURL      string `yaml:"worker_url"`
+	EngagementID   string `yaml:"engagement_id"`
+	WorkspacePath  string `yaml:"workspace_path"`
+	TimeoutSeconds int    `yaml:"timeout_seconds"`
 }
 
 type AppConfig struct {
@@ -58,6 +67,11 @@ func defaultConfig() *Config {
 			DefaultModel:   "qwen3:1.7b",
 			TimeoutSeconds: 180,
 		},
+		Sandbox: SandboxConfig{
+			WorkerURL:      "http://127.0.0.1:8080",
+			EngagementID:   "default",
+			TimeoutSeconds: 5,
+		},
 	}
 }
 
@@ -88,6 +102,22 @@ func applyEnvOverrides(cfg *Config) error {
 	}
 	if val, ok := os.LookupEnv("MCP_HUB_AUDIT_LOG"); ok {
 		cfg.Logging.AuditFile = strings.TrimSpace(val)
+	}
+	if val, ok := os.LookupEnv("MCP_HUB_SANDBOX_URL"); ok {
+		cfg.Sandbox.WorkerURL = strings.TrimSpace(val)
+	}
+	if val, ok := os.LookupEnv("MCP_HUB_SANDBOX_WORKSPACE"); ok {
+		cfg.Sandbox.WorkspacePath = strings.TrimSpace(val)
+	}
+	if val, ok := os.LookupEnv("ENGAGEMENT_ID"); ok {
+		cfg.Sandbox.EngagementID = strings.TrimSpace(val)
+	}
+	if val, ok := os.LookupEnv("MCP_HUB_SANDBOX_TIMEOUT"); ok {
+		timeout, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return fmt.Errorf("invalid MCP_HUB_SANDBOX_TIMEOUT %q: must be an integer: %w", val, err)
+		}
+		cfg.Sandbox.TimeoutSeconds = timeout
 	}
 	return nil
 }
@@ -166,6 +196,27 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("ollama.timeout_seconds must be greater than 0, got %d", c.Ollama.TimeoutSeconds)
 	}
 
+	c.Sandbox.WorkerURL = strings.TrimSpace(c.Sandbox.WorkerURL)
+	if c.Sandbox.WorkerURL == "" {
+		return errors.New("sandbox.worker_url cannot be empty")
+	}
+	su, err := url.Parse(c.Sandbox.WorkerURL)
+	if err != nil || (su.Scheme != "http" && su.Scheme != "https") || su.Host == "" {
+		return fmt.Errorf("sandbox.worker_url %q must be a valid http or https URL", c.Sandbox.WorkerURL)
+	}
+
+	c.Sandbox.EngagementID = strings.TrimSpace(c.Sandbox.EngagementID)
+	if c.Sandbox.EngagementID == "" {
+		c.Sandbox.EngagementID = "default"
+	}
+	if c.Sandbox.EngagementID == "." || strings.Contains(c.Sandbox.EngagementID, "..") || strings.ContainsAny(c.Sandbox.EngagementID, `/\`) {
+		return fmt.Errorf("sandbox.engagement_id %q cannot contain path separators or traversal segments", c.Sandbox.EngagementID)
+	}
+
+	if c.Sandbox.TimeoutSeconds <= 0 {
+		return fmt.Errorf("sandbox.timeout_seconds must be greater than 0, got %d", c.Sandbox.TimeoutSeconds)
+	}
+
 	seen := make(map[string]struct{}, len(c.MCPServers))
 
 	for i := range c.MCPServers {
@@ -215,4 +266,22 @@ func (c *Config) EnabledMCPServers() []MCPServerConfig {
 		}
 	}
 	return enabled
+}
+
+// ResolveSandboxWorkspacePath returns the host-side directory backing the sandbox `/workspace`
+// mount, defaulting to `<baseDir>/engagements/<engagement_id>/workspace`.
+func (c *Config) ResolveSandboxWorkspacePath(baseDir string) string {
+	explicit := strings.TrimSpace(c.Sandbox.WorkspacePath)
+	if explicit != "" {
+		if filepath.IsAbs(explicit) {
+			return filepath.Clean(explicit)
+		}
+		return filepath.Join(baseDir, explicit)
+	}
+
+	engID := strings.TrimSpace(c.Sandbox.EngagementID)
+	if engID == "" {
+		engID = "default"
+	}
+	return filepath.Join(baseDir, "engagements", engID, "workspace")
 }

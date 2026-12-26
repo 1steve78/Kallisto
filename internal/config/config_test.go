@@ -230,3 +230,44 @@ func TestLoadSupportsLoggingAuditFileAndEnvOverride(t *testing.T) {
 		t.Errorf("Logging.AuditFile = %q, want env override", cfg.Logging.AuditFile)
 	}
 }
+
+func TestLoadSandboxDefaultsOverridesAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if cfg.Sandbox.WorkerURL != "http://127.0.0.1:8080" {
+		t.Errorf("default WorkerURL = %q", cfg.Sandbox.WorkerURL)
+	}
+	if cfg.Sandbox.EngagementID != "default" {
+		t.Errorf("default EngagementID = %q", cfg.Sandbox.EngagementID)
+	}
+	if got := cfg.ResolveSandboxWorkspacePath(dir); got != filepath.Join(dir, "engagements", "default", "workspace") {
+		t.Errorf("ResolveSandboxWorkspacePath() = %q", got)
+	}
+
+	t.Setenv("MCP_HUB_SANDBOX_URL", "http://127.0.0.1:9090")
+	t.Setenv("ENGAGEMENT_ID", "acme-2026")
+	t.Setenv("MCP_HUB_SANDBOX_TIMEOUT", "12")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load() with sandbox env error = %v", err)
+	}
+	if cfg.Sandbox.WorkerURL != "http://127.0.0.1:9090" || cfg.Sandbox.EngagementID != "acme-2026" || cfg.Sandbox.TimeoutSeconds != 12 {
+		t.Errorf("unexpected sandbox env overrides: %#v", cfg.Sandbox)
+	}
+	if got := cfg.ResolveSandboxWorkspacePath(dir); got != filepath.Join(dir, "engagements", "acme-2026", "workspace") {
+		t.Errorf("ResolveSandboxWorkspacePath(env) = %q", got)
+	}
+
+	t.Setenv("ENGAGEMENT_ID", "../escape")
+	if _, err := Load(path); err == nil {
+		t.Fatal("Load() error = nil for traversing ENGAGEMENT_ID")
+	}
+}
