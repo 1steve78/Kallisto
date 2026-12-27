@@ -51,6 +51,7 @@ RUN apt-get update \
         iputils-ping \
         netcat-openbsd \
         nmap \
+        tmux \
         unzip \
     && setcap -r /usr/lib/nmap/nmap \
     && rm -rf /var/lib/apt/lists/*

@@ -28,6 +28,17 @@ type SandboxExecuteRequest struct {
 	Background bool   `json:"background,omitempty"`
 }
 
+// SandboxTmuxRequest matches the sandbox worker POST /execute_tmux payload.
+type SandboxTmuxRequest struct {
+	Session    string `json:"session,omitempty"`
+	Command    string `json:"command"`
+	Timeout    *int   `json:"timeout,omitempty"`
+	Cwd        string `json:"cwd,omitempty"`
+	Engagement string `json:"engagement,omitempty"`
+	IsInput    bool   `json:"is_input,omitempty"`
+	Close      bool   `json:"close,omitempty"`
+}
+
 // SandboxCommandResult represents the status and captured output of a sandboxed command.
 type SandboxCommandResult struct {
 	CommandID  string `json:"command_id"`
@@ -38,6 +49,20 @@ type SandboxCommandResult struct {
 	TimedOut   bool   `json:"timed_out"`
 	Truncated  bool   `json:"truncated"`
 	DurationMS uint64 `json:"duration_ms"`
+}
+
+// SandboxTmuxResult represents the result of a persistent tmux session step.
+type SandboxTmuxResult struct {
+	Session        string `json:"session"`
+	Status         string `json:"status"`
+	Stdout         string `json:"stdout"`
+	ExitCode       *int   `json:"exit_code"`
+	PromptDetected bool   `json:"prompt_detected"`
+	TimedOut       bool   `json:"timed_out"`
+	Truncated      bool   `json:"truncated"`
+	SessionAlive   bool   `json:"session_alive"`
+	Cwd            string `json:"cwd"`
+	DurationMS     uint64 `json:"duration_ms"`
 }
 
 type sandboxErrorBody struct {
@@ -97,19 +122,47 @@ func (c *SandboxClient) Execute(ctx context.Context, req SandboxExecuteRequest) 
 		req.Engagement = c.engagement
 	}
 
+	var out SandboxCommandResult
+	if err := c.doJSON(ctx, http.MethodPost, "/execute", c.requestTimeout(req.Timeout), req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ExecuteTmux executes a command, interactive input, poll, or close operation on a
+// persistent tmux session inside the sandbox worker via POST /execute_tmux.
+func (c *SandboxClient) ExecuteTmux(ctx context.Context, req SandboxTmuxRequest) (*SandboxTmuxResult, error) {
+	session, err := validateTmuxSessionID(req.Session)
+	if err != nil {
+		return nil, err
+	}
+	req.Session = session
+	if req.Timeout != nil && *req.Timeout <= 0 {
+		return nil, fmt.Errorf("timeout must be greater than 0 seconds")
+	}
+	if err := security.ValidateSandboxCwd(req.Cwd); err != nil {
+		return nil, err
+	}
+	if c.engagement != "" {
+		req.Engagement = c.engagement
+	}
+
+	var out SandboxTmuxResult
+	if err := c.doJSON(ctx, http.MethodPost, "/execute_tmux", c.requestTimeout(req.Timeout), req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *SandboxClient) requestTimeout(timeoutSecs *int) time.Duration {
 	httpTimeout := defaultSandboxRequestTimeout
-	if req.Timeout != nil {
-		requested := time.Duration(*req.Timeout)*time.Second + 10*time.Second
+	if timeoutSecs != nil {
+		requested := time.Duration(*timeoutSecs)*time.Second + 10*time.Second
 		if requested > httpTimeout {
 			httpTimeout = requested
 		}
 	}
-
-	var out SandboxCommandResult
-	if err := c.doJSON(ctx, http.MethodPost, "/execute", httpTimeout, req, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
+	return httpTimeout
 }
 
 // CommandStatus fetches the current status and output of a sandbox command via GET /commands/{id}.
@@ -209,6 +262,23 @@ func validateCommandID(raw string) (string, error) {
 	return id, nil
 }
 
+func validateTmuxSessionID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return "", nil
+	}
+	if len(id) > 32 {
+		return "", fmt.Errorf("invalid session %q: exceeds 32 characters", raw)
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
+			return "", fmt.Errorf("invalid session %q: must contain only ASCII letters, digits, '-' or '_'", raw)
+		}
+	}
+	return id, nil
+}
+
 func decodeSandboxArgs(toolName string, raw json.RawMessage, dst any) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -225,7 +295,11 @@ func decodeSandboxArgs(toolName string, raw json.RawMessage, dst any) error {
 }
 
 func formatSandboxResult(res *SandboxCommandResult) Result {
-	raw, err := json.MarshalIndent(res, "", "  ")
+	return formatSandboxJSON(res)
+}
+
+func formatSandboxJSON(v any) Result {
+	raw, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return Result{
 			Content: fmt.Sprintf("failed to format sandbox output: %v", err),
@@ -459,6 +533,67 @@ func (t *KillCommandTool) Execute(ctx context.Context, rawArgs json.RawMessage) 
 	return formatSandboxResult(res)
 }
 
+// ExecuteTmuxTool runs commands or interactive REPL inputs in a persistent sandbox tmux session.
+type ExecuteTmuxTool struct {
+	client *SandboxClient
+}
+
+func NewExecuteTmuxTool(client *SandboxClient) *ExecuteTmuxTool {
+	return &ExecuteTmuxTool{client: client}
+}
+
+func (t *ExecuteTmuxTool) Name() string { return "execute_tmux" }
+
+func (t *ExecuteTmuxTool) Description() string {
+	return "Run a command or interactive REPL input inside a persistent tmux terminal session in the sandbox container (/workspace). Preserves shell state (cd, env) and supports interactive tools (e.g. msfconsole, python3)."
+}
+
+func (t *ExecuteTmuxTool) Schema() ParametersSchema {
+	return NewObjectSchema(map[string]Property{
+		"session": {
+			Type:        "string",
+			Description: "Optional persistent tmux session name (ASCII letters, digits, '-' or '_'; default: 'default')",
+		},
+		"command": {
+			Type:        "string",
+			Description: "Command or input to send to the session (or 'C-c'/'C-d'/'C-z' to interrupt, or empty string to poll)",
+		},
+		"is_input": {
+			Type:        "boolean",
+			Description: "Set true to send interactive input to a running process or REPL without waiting for a shell PS1 exit marker",
+		},
+		"cwd": {
+			Type:        "string",
+			Description: "Optional initial working directory relative to /workspace when creating a new session",
+		},
+		"timeout": {
+			Type:        "integer",
+			Description: "Optional wait timeout in seconds (1-300, default: 15)",
+		},
+		"close": {
+			Type:        "boolean",
+			Description: "If true, terminate and remove the named tmux session cleanly",
+		},
+	})
+}
+
+func (t *ExecuteTmuxTool) Execute(ctx context.Context, rawArgs json.RawMessage) Result {
+	if t.client == nil {
+		return Result{Content: "sandbox client is not configured", IsError: true}
+	}
+
+	var args SandboxTmuxRequest
+	if err := decodeSandboxArgs(t.Name(), rawArgs, &args); err != nil {
+		return Result{Content: err.Error(), IsError: true}
+	}
+
+	res, err := t.client.ExecuteTmux(ctx, args)
+	if err != nil {
+		return Result{Content: err.Error(), IsError: true}
+	}
+	return formatSandboxJSON(res)
+}
+
 // NewSandboxTools returns the complete sandbox command execution tool family.
 func NewSandboxTools(client *SandboxClient) []Tool {
 	return []Tool{
@@ -466,5 +601,6 @@ func NewSandboxTools(client *SandboxClient) []Tool {
 		NewCommandStatusTool(client),
 		NewCommandOutputTool(client),
 		NewKillCommandTool(client),
+		NewExecuteTmuxTool(client),
 	}
 }

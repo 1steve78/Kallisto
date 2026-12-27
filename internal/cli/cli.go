@@ -64,6 +64,9 @@ func process(arg []string) (string, error) {
 	case "mcp":
 		return runMCPCommand(cfg, rest[1:])
 
+	case "replay":
+		return runReplayCommand(cfg, rest[1:])
+
 	default:
 		return printHelp(), fmt.Errorf("unknown command: %s", rest[0])
 	}
@@ -103,10 +106,10 @@ func extractConfigFlag(args []string) (configPath string, rest []string, err err
 		return configPath, rest, nil
 	}
 
-	// Preserve subcommand (and nested subcommands like "mcp serve") and scan flags.
+	// Preserve subcommand (and nested subcommands like "mcp serve" or "replay run") and scan flags.
 	rest = append(rest, args[i])
 	i++
-	if rest[0] == "mcp" && i < len(args) && args[i] == "serve" {
+	if i < len(args) && isNestedSubcommand(rest[0], args[i]) {
 		rest = append(rest, args[i])
 		i++
 	}
@@ -146,9 +149,20 @@ func extractConfigFlag(args []string) (configPath string, rest []string, err err
 	return configPath, rest, nil
 }
 
+func isNestedSubcommand(parent, child string) bool {
+	switch parent {
+	case "mcp":
+		return child == "serve"
+	case "replay":
+		return child == "run" || child == "diff" || child == "show" || child == "list"
+	default:
+		return false
+	}
+}
+
 func isValueFlag(arg string) bool {
 	switch arg {
-	case "--model", "-m", "--timeout", "--engagement", "-e", "--workspace", "--sandbox-url", "--audit-file":
+	case "--model", "-m", "--timeout", "--engagement", "-e", "--workspace", "--sandbox-url", "--audit-file", "--replay-out", "--mode", "--record":
 		return true
 	default:
 		return false
@@ -183,6 +197,7 @@ Commands:
   servers   Inspect configured MCP servers (--no-connect, --tools, --json, --timeout)
   doctor    Verify config, host workspace mount, and sandbox worker health (--json, --timeout)
   mcp       Run MCP server commands (mcp serve [--engagement <id>])
+  replay    Replay or diff recorded runs (replay run|diff|show|list)
   help      Show this help message`
 }
 

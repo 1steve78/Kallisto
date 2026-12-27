@@ -1,8 +1,9 @@
 mod executor;
+mod tmux;
 mod workspace;
 
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -10,17 +11,20 @@ use axum::{
 };
 use executor::{CommandRegistry, CommandSnapshot, ExecConfig};
 use serde::{Deserialize, Serialize};
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+use tmux::{TmuxError, TmuxExecuteParams, TmuxManager, TmuxSessionSummary, TmuxSnapshot};
 use tracing::{info, warn};
 use workspace::{Workspace, WorkspaceError};
 
 const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
+const DEFAULT_TMUX_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 struct AppState {
     workspace: Workspace,
     exec_cfg: ExecConfig,
     commands: Arc<CommandRegistry>,
+    tmux: Arc<TmuxManager>,
 }
 
 #[derive(Serialize)]
@@ -39,6 +43,30 @@ struct ExecuteRequest {
     background: bool,
 }
 
+#[derive(Deserialize)]
+struct TmuxExecuteRequest {
+    session: Option<String>,
+    #[serde(default)]
+    command: String,
+    timeout: Option<u64>,
+    cwd: Option<String>,
+    engagement: Option<String>,
+    #[serde(default)]
+    is_input: bool,
+    #[serde(default)]
+    close: bool,
+}
+
+#[derive(Deserialize, Default)]
+struct TmuxScopeQuery {
+    engagement: Option<String>,
+}
+
+#[derive(Serialize)]
+struct TmuxListResponse {
+    sessions: Vec<TmuxSessionSummary>,
+}
+
 #[derive(Serialize)]
 struct ErrorBody {
     error: String,
@@ -49,6 +77,8 @@ enum ApiError {
     BadRequest(&'static str, String),
     Forbidden(&'static str, String),
     NotFound(&'static str, String),
+    Conflict(&'static str, String),
+    TooManyRequests(&'static str, String),
     ServiceUnavailable(String),
     Internal(String),
 }
@@ -59,6 +89,8 @@ impl IntoResponse for ApiError {
             ApiError::BadRequest(c, m) => (StatusCode::BAD_REQUEST, c, m),
             ApiError::Forbidden(c, m) => (StatusCode::FORBIDDEN, c, m),
             ApiError::NotFound(c, m) => (StatusCode::NOT_FOUND, c, m),
+            ApiError::Conflict(c, m) => (StatusCode::CONFLICT, c, m),
+            ApiError::TooManyRequests(c, m) => (StatusCode::TOO_MANY_REQUESTS, c, m),
             ApiError::ServiceUnavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, "unhealthy", m),
             ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", m),
         };
@@ -72,6 +104,9 @@ fn build_router(state: Arc<AppState>) -> Router {
         .route("/execute", post(execute))
         .route("/commands/{id}", get(command_status))
         .route("/commands/{id}/kill", post(kill_command))
+        .route("/execute_tmux", post(execute_tmux))
+        .route("/tmux/sessions", get(list_tmux_sessions))
+        .route("/tmux/sessions/{session}/kill", post(kill_tmux_session))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -124,15 +159,102 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         workspace,
         exec_cfg,
         commands: Arc::new(CommandRegistry::new()),
+        tmux: Arc::new(TmuxManager::new()),
     });
-    let app = build_router(state);
+    let app = build_router(Arc::clone(&state));
 
     let listener = tokio::net::TcpListener::bind(listen_addr).await?;
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
 
+    state.tmux.shutdown_all().await;
+
     Ok(())
+}
+
+fn resolve_timeout(
+    cfg: &ExecConfig,
+    requested_secs: Option<u64>,
+    default_timeout: Duration,
+) -> Result<Duration, ApiError> {
+    match requested_secs {
+        None => Ok(default_timeout),
+        Some(0) => Err(ApiError::BadRequest(
+            "invalid_timeout",
+            "timeout must be greater than 0 seconds".into(),
+        )),
+        Some(secs) => {
+            let requested = Duration::from_secs(secs);
+            if requested > cfg.max_timeout {
+                return Err(ApiError::BadRequest(
+                    "timeout_exceeds_limit",
+                    format!(
+                        "timeout {}s exceeds max {}s",
+                        secs,
+                        cfg.max_timeout.as_secs()
+                    ),
+                ));
+            }
+            Ok(requested)
+        }
+    }
+}
+
+fn resolve_engagement_workspace(
+    base: &Workspace,
+    engagement: Option<&str>,
+) -> Result<Workspace, ApiError> {
+    match engagement.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(eng_id) => base.resolve_engagement(eng_id).map_err(|err| {
+            warn!(error = %err, engagement = eng_id, "rejected engagement workspace");
+            match err {
+                WorkspaceError::PathEscapesRoot(_) => {
+                    ApiError::Forbidden("path_escapes_workspace", err.to_string())
+                }
+                WorkspaceError::InvalidEngagement(_) => {
+                    ApiError::BadRequest("invalid_engagement", err.to_string())
+                }
+                other => ApiError::Internal(other.to_string()),
+            }
+        }),
+        None => Ok(base.clone()),
+    }
+}
+
+fn resolve_scoped_cwd(
+    base: &Workspace,
+    engagement: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<(Workspace, PathBuf), ApiError> {
+    let scoped = resolve_engagement_workspace(base, engagement)?;
+    let resolved_cwd = scoped.resolve_cwd(cwd).map_err(|err| {
+        warn!(error = %err, requested_cwd = ?cwd, "rejected cwd");
+        match err {
+            WorkspaceError::PathEscapesRoot(_) => {
+                ApiError::Forbidden("path_escapes_workspace", err.to_string())
+            }
+            WorkspaceError::InvalidCwd(_) | WorkspaceError::EmptyPath => {
+                ApiError::BadRequest("invalid_cwd", err.to_string())
+            }
+            other => ApiError::Internal(other.to_string()),
+        }
+    })?;
+    Ok((scoped, resolved_cwd))
+}
+
+fn map_tmux_error(err: TmuxError) -> ApiError {
+    match err {
+        TmuxError::InvalidSession(msg) => ApiError::BadRequest("invalid_session", msg),
+        TmuxError::NotFound(s) => {
+            ApiError::NotFound("session_not_found", format!("unknown tmux session: {s}"))
+        }
+        TmuxError::Busy { .. } => ApiError::Conflict("session_busy", err.to_string()),
+        TmuxError::TooManySessions(_) => {
+            ApiError::TooManyRequests("too_many_sessions", err.to_string())
+        }
+        TmuxError::Backend(msg) => ApiError::Internal(msg),
+    }
 }
 
 async fn healthz(State(state): State<Arc<AppState>>) -> Result<Json<HealthResponse>, ApiError> {
@@ -162,65 +284,12 @@ async fn execute(
         ));
     }
 
-    let timeout = match req.timeout {
-        None => state.exec_cfg.default_timeout,
-        Some(0) => {
-            return Err(ApiError::BadRequest(
-                "invalid_timeout",
-                "timeout must be greater than 0 seconds".into(),
-            ));
-        }
-        Some(secs) => {
-            let requested = Duration::from_secs(secs);
-            if requested > state.exec_cfg.max_timeout {
-                return Err(ApiError::BadRequest(
-                    "timeout_exceeds_limit",
-                    format!(
-                        "timeout {}s exceeds max {}s",
-                        secs,
-                        state.exec_cfg.max_timeout.as_secs()
-                    ),
-                ));
-            }
-            requested
-        }
-    };
-
-    let scoped_workspace = match req
-        .engagement
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(eng_id) => state.workspace.resolve_engagement(eng_id).map_err(|err| {
-            warn!(error = %err, engagement = eng_id, "rejected engagement workspace");
-            match err {
-                WorkspaceError::PathEscapesRoot(_) => {
-                    ApiError::Forbidden("path_escapes_workspace", err.to_string())
-                }
-                WorkspaceError::InvalidEngagement(_) => {
-                    ApiError::BadRequest("invalid_engagement", err.to_string())
-                }
-                other => ApiError::Internal(other.to_string()),
-            }
-        })?,
-        None => state.workspace.clone(),
-    };
-
-    let resolved_cwd = scoped_workspace
-        .resolve_cwd(req.cwd.as_deref())
-        .map_err(|err| {
-            warn!(error = %err, requested_cwd = ?req.cwd, "rejected cwd");
-            match err {
-                WorkspaceError::PathEscapesRoot(_) => {
-                    ApiError::Forbidden("path_escapes_workspace", err.to_string())
-                }
-                WorkspaceError::InvalidCwd(_) | WorkspaceError::EmptyPath => {
-                    ApiError::BadRequest("invalid_cwd", err.to_string())
-                }
-                other => ApiError::Internal(other.to_string()),
-            }
-        })?;
+    let timeout = resolve_timeout(&state.exec_cfg, req.timeout, state.exec_cfg.default_timeout)?;
+    let (_, resolved_cwd) = resolve_scoped_cwd(
+        &state.workspace,
+        req.engagement.as_deref(),
+        req.cwd.as_deref(),
+    )?;
 
     let tracked = state
         .commands
@@ -285,6 +354,71 @@ async fn kill_command(
     Ok(Json(snapshot))
 }
 
+async fn execute_tmux(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<TmuxExecuteRequest>,
+) -> Result<(StatusCode, Json<TmuxSnapshot>), ApiError> {
+    let timeout = resolve_timeout(&state.exec_cfg, req.timeout, DEFAULT_TMUX_TIMEOUT)?;
+    let (scoped_workspace, resolved_cwd) = resolve_scoped_cwd(
+        &state.workspace,
+        req.engagement.as_deref(),
+        req.cwd.as_deref(),
+    )?;
+
+    let snapshot = state
+        .tmux
+        .execute(TmuxExecuteParams {
+            session: req.session.as_deref(),
+            command: &req.command,
+            timeout,
+            cwd: &resolved_cwd,
+            workspace_root: scoped_workspace.root(),
+            shell: &state.exec_cfg.shell,
+            max_output_bytes: state.exec_cfg.max_output_bytes,
+            is_input: req.is_input,
+            close: req.close,
+        })
+        .await
+        .map_err(map_tmux_error)?;
+
+    info!(
+        session = %snapshot.session,
+        status = ?snapshot.status,
+        exit_code = ?snapshot.exit_code,
+        prompt_detected = snapshot.prompt_detected,
+        timed_out = snapshot.timed_out,
+        truncated = snapshot.truncated,
+        duration_ms = snapshot.duration_ms,
+        "executed tmux step"
+    );
+
+    Ok((StatusCode::OK, Json(snapshot)))
+}
+
+async fn list_tmux_sessions(
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<TmuxScopeQuery>,
+) -> Result<Json<TmuxListResponse>, ApiError> {
+    let scoped = resolve_engagement_workspace(&state.workspace, query.engagement.as_deref())?;
+    let sessions = state.tmux.list_sessions(scoped.root()).await;
+    Ok(Json(TmuxListResponse { sessions }))
+}
+
+async fn kill_tmux_session(
+    State(state): State<Arc<AppState>>,
+    Path(session): Path<String>,
+    Query(query): Query<TmuxScopeQuery>,
+) -> Result<Json<TmuxSnapshot>, ApiError> {
+    let scoped = resolve_engagement_workspace(&state.workspace, query.engagement.as_deref())?;
+    let snapshot = state
+        .tmux
+        .kill_session(scoped.root(), &session, state.exec_cfg.max_output_bytes)
+        .await
+        .map_err(map_tmux_error)?;
+    info!(session = %snapshot.session, "killed tmux session");
+    Ok(Json(snapshot))
+}
+
 async fn shutdown_signal() {
     let _ = tokio::signal::ctrl_c().await;
 }
@@ -317,6 +451,7 @@ mod tests {
             workspace: Workspace::new(&ws).unwrap(),
             exec_cfg: ExecConfig::default(),
             commands: Arc::new(CommandRegistry::new()),
+            tmux: Arc::new(TmuxManager::new()),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -518,6 +653,71 @@ mod tests {
         assert_eq!(code, 403);
         let eng_err: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(eng_err["code"], "path_escapes_workspace");
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn execute_tmux_validates_session_engagement_and_workspace_boundaries() {
+        let (addr, _ws, handle) = spawn_test_server().await;
+
+        let bad_session = serde_json::json!({
+            "session": "evil:0.1",
+            "command": "echo hi"
+        })
+        .to_string();
+        let (code, body) = send_raw_http(
+            addr,
+            format!(
+                "POST /execute_tmux HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                bad_session.len(),
+                bad_session
+            ),
+        )
+        .await;
+        assert_eq!(code, 400);
+        let bad_res: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(bad_res["code"], "invalid_session");
+
+        let escape_cwd = serde_json::json!({
+            "session": "recon",
+            "command": "pwd",
+            "engagement": "alpha",
+            "cwd": "../../etc"
+        })
+        .to_string();
+        let (code, body) = send_raw_http(
+            addr,
+            format!(
+                "POST /execute_tmux HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                escape_cwd.len(),
+                escape_cwd
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        let esc_res: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(esc_res["code"], "path_escapes_workspace");
+
+        let (code, body) = send_raw_http(
+            addr,
+            format!("GET /tmux/sessions?engagement=alpha HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let list_res: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(list_res["sessions"].as_array().unwrap().len(), 0);
+
+        let (code, body) = send_raw_http(
+            addr,
+            format!(
+                "POST /tmux/sessions/missing/kill?engagement=alpha HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(code, 404);
+        let nf_res: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(nf_res["code"], "session_not_found");
 
         handle.abort();
     }

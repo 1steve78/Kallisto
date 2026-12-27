@@ -52,15 +52,18 @@ func executeToolWithSecurity(
 	}
 
 	event := logging.AuditEvent{
-		Event:     "tool_execution",
-		Tool:      toolName,
-		CallID:    callID,
-		Decision:  logging.DecisionLoggedDenied,
-		Approval:  logging.ApprovalPolicyBlocked,
-		Execution: logging.ExecutionSkipped,
-		SafeArgs:  make(map[string]any),
+		Event:      "tool_execution",
+		Engagement: sec.Engagement,
+		Tool:       toolName,
+		CallID:     callID,
+		Decision:   logging.DecisionLoggedDenied,
+		Approval:   logging.ApprovalPolicyBlocked,
+		Execution:  logging.ExecutionSkipped,
+		SafeArgs:   make(map[string]any),
 	}
 	skipAudit := false
+	policyDecision := security.DecisionDeny
+	policyCategory := security.PermUnknown
 	defer func() {
 		event.Duration = time.Since(started)
 		if event.Execution == logging.ExecutionSkipped {
@@ -75,6 +78,26 @@ func executeToolWithSecurity(
 		}
 		if sec.Audit != nil && !skipAudit {
 			sec.Audit.LogToolExecution(ctx, event)
+		}
+		if sec.Recorder != nil && !skipAudit {
+			copiedArgs := json.RawMessage("{}")
+			if len(rawArgs) > 0 {
+				copiedArgs = append(json.RawMessage(nil), rawArgs...)
+			}
+			sec.Recorder.RecordToolExecution(ToolTraceEvent{
+				Iteration:      iterationFromContext(ctx),
+				CallID:         event.CallID,
+				ToolName:       event.Tool,
+				RawArgs:        copiedArgs,
+				PolicyDecision: policyDecision,
+				PolicyCategory: policyCategory,
+				Approval:       event.Approval,
+				Execution:      event.Execution,
+				Result:         result,
+				DurationMS:     event.Duration.Milliseconds(),
+				Reason:         event.Reason,
+				ErrorMsg:       event.ErrorMsg,
+			})
 		}
 	}()
 
@@ -128,6 +151,8 @@ func executeToolWithSecurity(
 		ToolName: toolName,
 		Args:     args,
 	})
+	policyDecision = eval.Decision
+	policyCategory = eval.Category
 	event.Reason = eval.Reason
 	event.SafeArgs = args
 	if eval.SanitizedArgs != nil {

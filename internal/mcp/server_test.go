@@ -72,7 +72,8 @@ func TestServerExposesRegistryAndRoutesThroughPolicyApprovalAndAudit(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tl := range tools.NewSandboxTools(sbClient.WithEngagement("eng-a")) {
+	sandboxTools := tools.NewSandboxTools(sbClient.WithEngagement("eng-a"))
+	for _, tl := range sandboxTools {
 		if err := registry.Register(tl); err != nil {
 			t.Fatal(err)
 		}
@@ -119,8 +120,9 @@ func TestServerExposesRegistryAndRoutesThroughPolicyApprovalAndAudit(t *testing.
 	if err != nil {
 		t.Fatalf("ListTools() error = %v", err)
 	}
-	if len(toolsRes.Tools) != 5 {
-		t.Fatalf("ListTools() count = %d, want 5", len(toolsRes.Tools))
+	wantToolCount := 1 + len(sandboxTools)
+	if len(toolsRes.Tools) != wantToolCount {
+		t.Fatalf("ListTools() count = %d, want %d", len(toolsRes.Tools), wantToolCount)
 	}
 
 	// 1. Read-only tool executes locally without prompting.

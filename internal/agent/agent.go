@@ -29,9 +29,12 @@ type Hooks struct {
 }
 
 type SecurityConfig struct {
-	Policy    *security.Policy
-	Approvals *security.ApprovalManager
-	Audit     *logging.AuditLogger
+	Policy     *security.Policy
+	Approvals  *security.ApprovalManager
+	Audit      *logging.AuditLogger
+	Engagement string
+	Model      string
+	Recorder   RunRecorder
 }
 
 // Agent coordinates multi-turn LLM reasoning and tool execution.
@@ -71,9 +74,16 @@ func New(provider ChatProvider, registry *tools.Registry, systemPrompt string, h
 }
 
 // Run processes a user message through the bounded tool-calling loop until a final text answer is produced.
-func (a *Agent) Run(ctx context.Context, userPrompt string) (string, error) {
+func (a *Agent) Run(ctx context.Context, userPrompt string) (finalReply string, runErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+
+	if a.security.Recorder != nil {
+		a.security.Recorder.StartRun(a.security.Model, a.systemPrompt, userPrompt)
+		defer func() {
+			a.security.Recorder.FinishRun(finalReply, runErr)
+		}()
 	}
 
 	a.history = append(a.history, ollama.Message{
@@ -92,6 +102,9 @@ func (a *Agent) Run(ctx context.Context, userPrompt string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("provider error on iteration %d: %w", iteration, err)
 		}
+		if a.security.Recorder != nil {
+			a.security.Recorder.RecordModelResponse(iteration, assistantMsg)
+		}
 
 		// Record the assistant's turn (including any tool_calls) in conversation history.
 		a.history = append(a.history, assistantMsg)
@@ -107,6 +120,7 @@ func (a *Agent) Run(ctx context.Context, userPrompt string) (string, error) {
 		}
 
 		// Execute every requested tool sequentially and append results to history.
+		toolCtx := withIteration(ctx, iteration)
 		for _, tc := range assistantMsg.ToolCalls {
 			if err := ctx.Err(); err != nil {
 				return "", err
@@ -117,7 +131,7 @@ func (a *Agent) Run(ctx context.Context, userPrompt string) (string, error) {
 				a.hooks.OnToolCall(toolName, tc.Function.Arguments)
 			}
 
-			res := a.executeSingleTool(ctx, tc)
+			res := a.executeSingleTool(toolCtx, tc)
 
 			if a.hooks.OnToolResult != nil {
 				a.hooks.OnToolResult(toolName, res)
@@ -138,6 +152,20 @@ func (a *Agent) Run(ctx context.Context, userPrompt string) (string, error) {
 	}
 
 	return "", fmt.Errorf("%w (%d)", ErrMaxIterationsReached, a.maxIterations)
+}
+
+type iterationCtxKey struct{}
+
+func withIteration(ctx context.Context, iteration int) context.Context {
+	return context.WithValue(ctx, iterationCtxKey{}, iteration)
+}
+
+func iterationFromContext(ctx context.Context) int {
+	if ctx == nil {
+		return 0
+	}
+	iter, _ := ctx.Value(iterationCtxKey{}).(int)
+	return iter
 }
 
 func (a *Agent) executeSingleTool(ctx context.Context, tc ollama.ToolCall) tools.Result {

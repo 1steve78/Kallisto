@@ -307,3 +307,24 @@ func (c *Config) ResolveSandboxWorkspacePath(baseDir string) string {
 
 	return filepath.Join(baseDir, "engagements", EngagementDirName(c.Sandbox.EngagementID))
 }
+
+// ResolveAuditLogPath returns the JSONL audit file path for the current engagement.
+// An explicit override (logging.audit_file, MCP_HUB_AUDIT_LOG, or --audit-file) wins;
+// otherwise events route to <baseDir>/audits/engagement-<id>.jsonl.
+func (c *Config) ResolveAuditLogPath(baseDir string) string {
+	explicit := strings.TrimSpace(c.Logging.AuditFile)
+	if explicit != "" {
+		if filepath.IsAbs(explicit) {
+			return filepath.Clean(explicit)
+		}
+		return filepath.Join(baseDir, explicit)
+	}
+
+	return filepath.Join(baseDir, "audits", EngagementDirName(c.Sandbox.EngagementID)+".jsonl")
+}
+
+// ResolveReplayDir returns the host directory storing deterministic replay traces for
+// the current engagement (`<baseDir>/replays/engagement-<id>`).
+func (c *Config) ResolveReplayDir(baseDir string) string {
+	return filepath.Join(baseDir, "replays", EngagementDirName(c.Sandbox.EngagementID))
+}

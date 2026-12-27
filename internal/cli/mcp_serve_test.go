@@ -177,9 +177,9 @@ sandbox:
 		t.Fatalf("client.Close() error = %v", err)
 	}
 
-	auditRaw, err := os.ReadFile(filepath.Join(dir, ".mcp-hub", "audit.jsonl"))
+	auditRaw, err := os.ReadFile(filepath.Join(dir, "audits", "engagement-alpha.jsonl"))
 	if err != nil {
-		t.Fatalf("expected audit log at .mcp-hub/audit.jsonl: %v", err)
+		t.Fatalf("expected audit log at audits/engagement-alpha.jsonl: %v", err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(auditRaw)), "\n")
 	if len(lines) != 4 {

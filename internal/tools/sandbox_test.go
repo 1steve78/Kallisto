@@ -64,6 +64,34 @@ func TestSandboxToolsRouteStrictlyThroughHTTPWorker(t *testing.T) {
 				ExitCode:  &exit137,
 			})
 
+		case r.Method == http.MethodPost && r.URL.Path == "/execute_tmux":
+			var req SandboxTmuxRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			session := req.Session
+			if session == "" {
+				session = "default"
+			}
+			if req.Close {
+				_ = json.NewEncoder(w).Encode(SandboxTmuxResult{
+					Session:      session,
+					Status:       "closed",
+					SessionAlive: false,
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(SandboxTmuxResult{
+				Session:        session,
+				Status:         "completed",
+				Stdout:         "tmux:" + req.Command + " eng:" + req.Engagement,
+				ExitCode:       &exit0,
+				PromptDetected: !req.IsInput,
+				SessionAlive:   true,
+				Cwd:            "/workspace",
+			})
+
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(sandboxErrorBody{
@@ -143,5 +171,38 @@ func TestSandboxToolsRouteStrictlyThroughHTTPWorker(t *testing.T) {
 	}
 	if len(seenRequests) != beforeCount {
 		t.Fatalf("client sent HTTP request for invalid command_id: %v", seenRequests)
+	}
+
+	// 5. execute_tmux routes via POST /execute_tmux and validates session/cwd client-side
+	tmuxTool := NewExecuteTmuxTool(client.WithEngagement("eng-s6"))
+	res = tmuxTool.Execute(context.Background(), json.RawMessage(`{"session":"msf-1","command":"id","cwd":"sub","timeout":10}`))
+	if res.IsError {
+		t.Fatalf("execute_tmux failed: %s", res.Content)
+	}
+	var tmuxOut SandboxTmuxResult
+	if err := json.Unmarshal([]byte(res.Content), &tmuxOut); err != nil {
+		t.Fatalf("invalid execute_tmux JSON: %v", err)
+	}
+	if tmuxOut.Session != "msf-1" || !tmuxOut.PromptDetected || tmuxOut.Stdout != "tmux:id eng:eng-s6" {
+		t.Fatalf("unexpected execute_tmux output: %#v", tmuxOut)
+	}
+
+	beforeCount = len(seenRequests)
+	for _, badArgs := range []string{
+		`{"session":"bad:0.1","command":"id"}`,
+		`{"session":"ok","command":"id","cwd":"../../etc"}`,
+	} {
+		res = tmuxTool.Execute(context.Background(), json.RawMessage(badArgs))
+		if !res.IsError {
+			t.Fatalf("expected error for bad execute_tmux args %s, got %#v", badArgs, res)
+		}
+	}
+	if len(seenRequests) != beforeCount {
+		t.Fatalf("client sent HTTP request despite invalid execute_tmux args: %v", seenRequests)
+	}
+
+	res = tmuxTool.Execute(context.Background(), json.RawMessage(`{"session":"msf-1","close":true}`))
+	if res.IsError || !strings.Contains(res.Content, `"closed"`) {
+		t.Fatalf("execute_tmux close failed: %#v", res)
 	}
 }

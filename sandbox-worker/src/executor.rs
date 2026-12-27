@@ -67,13 +67,13 @@ pub enum ExecError {
 }
 
 #[derive(Default)]
-struct OutputBuffer {
+pub(crate) struct OutputBuffer {
     bytes: Vec<u8>,
     truncated: bool,
 }
 
 impl OutputBuffer {
-    fn push_capped(&mut self, chunk: &[u8], max_bytes: usize) {
+    pub(crate) fn push_capped(&mut self, chunk: &[u8], max_bytes: usize) {
         if self.bytes.len() < max_bytes {
             let remaining = max_bytes - self.bytes.len();
             let take = chunk.len().min(remaining);
@@ -86,7 +86,7 @@ impl OutputBuffer {
         }
     }
 
-    fn render(&self, max_bytes: usize) -> (String, bool) {
+    pub(crate) fn render(&self, max_bytes: usize) -> (String, bool) {
         let mut text = String::from_utf8_lossy(&self.bytes).into_owned();
         if self.truncated {
             text.push_str(&format!("\n... [output truncated at {} bytes]", max_bytes));

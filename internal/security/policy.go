@@ -70,6 +70,7 @@ func DefaultPolicy(workspace *Workspace) *Policy {
 			"command_status": PermExecute,
 			"command_output": PermExecute,
 			"kill_command":   PermExecute,
+			"execute_tmux":   PermExecute,
 			"delete_file":    PermDelete,
 		},
 		categoryRules: map[PermissionCategory]Decision{
@@ -160,7 +161,7 @@ func (p *Policy) validateToolPaths(toolName string, args map[string]any) (map[st
 		sanitized[k] = v
 	}
 
-	if toolName == "run_command" {
+	if toolName == "run_command" || toolName == "execute_tmux" {
 		if rawCwd, exists := args["cwd"]; exists && rawCwd != nil {
 			cwdStr, ok := rawCwd.(string)
 			if !ok {

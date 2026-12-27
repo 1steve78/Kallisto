@@ -5,7 +5,9 @@ sandbox-worker/target/
 
 # Runtime logs and engagement workspaces
 .mcp-hub/
+audits/
 engagements/
+replays/
 
 # Environment & secrets
 .env

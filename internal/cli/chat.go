@@ -10,7 +10,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"github.com/1steve78/mcp-hub/internal/logging"
 	mcphub "github.com/1steve78/mcp-hub/internal/mcp"
 	"github.com/1steve78/mcp-hub/internal/ollama"
+	"github.com/1steve78/mcp-hub/internal/replay"
 	"github.com/1steve78/mcp-hub/internal/security"
 	"github.com/1steve78/mcp-hub/internal/tools"
 )
@@ -35,7 +35,7 @@ For repository questions, follow these rules:
 - Only report facts present in tool results. Never invent file contents, paths, or Git status. If a tool fails, explain the failure instead of guessing.
 
 All repository tools (list_files, read_file, search_files, git_status, git_diff) are read-only on the local workspace.
-Command execution tools (run_command, command_status, command_output, kill_command) execute exclusively inside the isolated sandbox container (/workspace) and require explicit user approval.`
+Command execution tools (run_command, command_status, command_output, kill_command, execute_tmux) execute exclusively inside the isolated sandbox container (/workspace) and require explicit user approval.`
 
 const mcpStartupTimeout = 30 * time.Second
 
@@ -45,6 +45,8 @@ func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []
 	fs.StringVar(modelFlag, "m", ollamaCfg.DefaultModel, "Ollama model to use (shorthand)")
 	engagementFlag := fs.String("engagement", sandboxCfg.EngagementID, "engagement ID for sandbox isolation")
 	fs.StringVar(engagementFlag, "e", sandboxCfg.EngagementID, "engagement ID (shorthand)")
+	auditFileFlag := fs.String("audit-file", loggingCfg.AuditFile, "audit JSONL output file path")
+	replayOutFlag := fs.String("replay-out", "", "optional deterministic replay trace JSON output path")
 
 	if err := fs.Parse(args); err != nil {
 		return "", err
@@ -56,6 +58,7 @@ func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []
 		}
 		sandboxCfg.EngagementID = eng
 	}
+	loggingCfg.AuditFile = strings.TrimSpace(*auditFileFlag)
 
 	model := strings.TrimSpace(*modelFlag)
 	if model == "" {
@@ -82,7 +85,7 @@ func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []
 	timeout := time.Duration(ollamaCfg.TimeoutSeconds) * time.Second
 	ollamaCfg.DefaultModel = model
 	client = ollama.NewClient(ollamaCfg)
-	executor, mcpManager, cleanup, err := newAgent(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg)
+	executor, mcpManager, cleanup, err := newAgentWithReplay(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg, os.Stdin, os.Stdout, strings.TrimSpace(*replayOutFlag))
 	if err != nil {
 		return "", err
 	}
@@ -127,6 +130,10 @@ func newAgent(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers [
 }
 
 func newAgentWithIO(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig, in io.Reader, out io.Writer) (*agent.Agent, *mcphub.Manager, func() error, error) {
+	return newAgentWithReplay(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg, in, out, "")
+}
+
+func newAgentWithReplay(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig, in io.Reader, out io.Writer, replayOut string) (*agent.Agent, *mcphub.Manager, func() error, error) {
 	if in == nil {
 		in = os.Stdin
 	}
@@ -152,7 +159,7 @@ func newAgentWithIO(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpSer
 		return nil, nil, nil, fmt.Errorf("failed to initialize security workspace: %w", err)
 	}
 
-	auditPath := resolveAuditLogPath(workspaceRoot, loggingCfg.AuditFile)
+	auditPath := resolveAuditLogPath(workspaceRoot, sandboxCfg.EngagementID, loggingCfg.AuditFile)
 	audit, err := logging.NewFileAuditLogger(auditPath)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to initialize audit log %q: %w", auditPath, err)
@@ -193,13 +200,29 @@ func newAgentWithIO(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpSer
 		},
 	}
 
+	replayCfg := config.Config{Sandbox: sandboxCfg}
+	recorder := replay.NewRecorder(replay.RecorderOptions{
+		Engagement: strings.TrimSpace(sandboxCfg.EngagementID),
+		Source:     "chat",
+		Model:      strings.TrimSpace(ollamaCfg.DefaultModel),
+		Workspace:  workspaceRoot,
+		Dir:        replayCfg.ResolveReplayDir(workspaceRoot),
+		OutputPath: strings.TrimSpace(replayOut),
+	})
+
 	executor := agent.New(client, registry, systemPrompt, hooks, agent.SecurityConfig{
-		Policy:    policy,
-		Approvals: approvals,
-		Audit:     audit,
+		Policy:     policy,
+		Approvals:  approvals,
+		Audit:      audit,
+		Engagement: strings.TrimSpace(sandboxCfg.EngagementID),
+		Model:      strings.TrimSpace(ollamaCfg.DefaultModel),
+		Recorder:   recorder,
 	})
 	cleanup := func() error {
 		var errs []error
+		if closeErr := recorder.Close(); closeErr != nil {
+			errs = append(errs, fmt.Errorf("close replay recorder: %w", closeErr))
+		}
 		if closeErr := manager.CloseAll(); closeErr != nil {
 			errs = append(errs, fmt.Errorf("close MCP servers: %w", closeErr))
 		}
@@ -231,15 +254,12 @@ func registerSandboxTools(registry *tools.Registry, sandboxCfg config.SandboxCon
 	return nil
 }
 
-func resolveAuditLogPath(workspaceRoot, configuredPath string) string {
-	path := strings.TrimSpace(configuredPath)
-	if path == "" {
-		path = filepath.FromSlash(logging.DefaultAuditLogFile)
+func resolveAuditLogPath(workspaceRoot, engagementID, configuredPath string) string {
+	cfg := config.Config{
+		Logging: config.LoggingConfig{AuditFile: configuredPath},
+		Sandbox: config.SandboxConfig{EngagementID: engagementID},
 	}
-	if !filepath.IsAbs(path) {
-		return filepath.Join(workspaceRoot, path)
-	}
-	return path
+	return cfg.ResolveAuditLogPath(workspaceRoot)
 }
 
 func formatMCPStartupFailures(statuses []mcphub.ServerStatus) string {

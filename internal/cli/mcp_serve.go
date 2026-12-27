@@ -17,6 +17,7 @@ import (
 	"github.com/1steve78/mcp-hub/internal/config"
 	"github.com/1steve78/mcp-hub/internal/logging"
 	mcphub "github.com/1steve78/mcp-hub/internal/mcp"
+	"github.com/1steve78/mcp-hub/internal/replay"
 	"github.com/1steve78/mcp-hub/internal/security"
 )
 
@@ -42,6 +43,7 @@ func runMCPServe(cfg *config.Config, args []string) (serveErr error) {
 	workspaceFlag := fs.String("workspace", "", "optional host workspace directory override")
 	sandboxURLFlag := fs.String("sandbox-url", cfg.Sandbox.WorkerURL, "sandbox worker base URL")
 	auditFileFlag := fs.String("audit-file", cfg.Logging.AuditFile, "audit JSONL output file path")
+	replayOutFlag := fs.String("replay-out", "", "optional deterministic replay trace JSON output path")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -94,7 +96,7 @@ func runMCPServe(cfg *config.Config, args []string) (serveErr error) {
 		return err
 	}
 
-	auditPath := resolveAuditLogPath(cwd, *auditFileFlag)
+	auditPath := resolveAuditLogPath(cwd, engagementID, *auditFileFlag)
 	audit, err := logging.NewFileAuditLogger(auditPath)
 	if err != nil {
 		return fmt.Errorf("initialize audit log %q: %w", auditPath, err)
@@ -102,6 +104,20 @@ func runMCPServe(cfg *config.Config, args []string) (serveErr error) {
 	defer func() {
 		if closeErr := audit.Close(); closeErr != nil {
 			serveErr = errors.Join(serveErr, fmt.Errorf("close audit log: %w", closeErr))
+		}
+	}()
+
+	replayDir := scopedCfg.ResolveReplayDir(cwd)
+	recorder := replay.NewRecorder(replay.RecorderOptions{
+		Engagement: engagementID,
+		Source:     "mcp_serve",
+		Workspace:  ws.Root(),
+		Dir:        replayDir,
+		OutputPath: strings.TrimSpace(*replayOutFlag),
+	})
+	defer func() {
+		if closeErr := recorder.Close(); closeErr != nil {
+			serveErr = errors.Join(serveErr, fmt.Errorf("close replay trace: %w", closeErr))
 		}
 	}()
 
@@ -117,9 +133,11 @@ func runMCPServe(cfg *config.Config, args []string) (serveErr error) {
 	policy := security.DefaultPolicy(ws)
 
 	runner := agent.NewToolRunner(registry, agent.SecurityConfig{
-		Policy:    policy,
-		Approvals: approvals,
-		Audit:     audit,
+		Policy:     policy,
+		Approvals:  approvals,
+		Audit:      audit,
+		Engagement: engagementID,
+		Recorder:   recorder,
 	})
 
 	server, err := mcphub.NewServer(scopedCfg.App.Name, scopedCfg.App.Version, registry, runner)

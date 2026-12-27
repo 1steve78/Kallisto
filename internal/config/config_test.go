@@ -251,6 +251,9 @@ func TestLoadSandboxDefaultsOverridesAndValidation(t *testing.T) {
 	if got := cfg.ResolveSandboxWorkspacePath(dir); got != filepath.Join(dir, "engagements", "engagement-default") {
 		t.Errorf("ResolveSandboxWorkspacePath() = %q", got)
 	}
+	if got := cfg.ResolveAuditLogPath(dir); got != filepath.Join(dir, "audits", "engagement-default.jsonl") {
+		t.Errorf("ResolveAuditLogPath() = %q", got)
+	}
 
 	t.Setenv("MCP_HUB_SANDBOX_URL", "http://127.0.0.1:9090")
 	t.Setenv("ENGAGEMENT_ID", "acme-2026")
@@ -264,6 +267,12 @@ func TestLoadSandboxDefaultsOverridesAndValidation(t *testing.T) {
 	}
 	if got := cfg.ResolveSandboxWorkspacePath(dir); got != filepath.Join(dir, "engagements", "engagement-acme-2026") {
 		t.Errorf("ResolveSandboxWorkspacePath(env) = %q", got)
+	}
+	if got := cfg.ResolveAuditLogPath(dir); got != filepath.Join(dir, "audits", "engagement-acme-2026.jsonl") {
+		t.Errorf("ResolveAuditLogPath(env) = %q", got)
+	}
+	if got := cfg.ResolveReplayDir(dir); got != filepath.Join(dir, "replays", "engagement-acme-2026") {
+		t.Errorf("ResolveReplayDir(env) = %q", got)
 	}
 
 	t.Setenv("ENGAGEMENT_ID", "../escape")

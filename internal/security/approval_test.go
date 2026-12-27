@@ -94,7 +94,7 @@ func TestPolicyGatesRunCommandFamilyAndRejectsEscapingCwd(t *testing.T) {
 	}
 	policy := DefaultPolicy(workspace)
 
-	for _, toolName := range []string{"run_command", "command_status", "command_output", "kill_command"} {
+	for _, toolName := range []string{"run_command", "command_status", "command_output", "kill_command", "execute_tmux"} {
 		eval := policy.Evaluate(ToolRequest{
 			ToolName: toolName,
 			Args:     map[string]any{"command": "echo hi", "command_id": "cmd-1"},
@@ -105,12 +105,14 @@ func TestPolicyGatesRunCommandFamilyAndRejectsEscapingCwd(t *testing.T) {
 	}
 
 	for _, badCwd := range []string{"../../etc", "/etc", `C:\Windows`, "../sibling"} {
-		eval := policy.Evaluate(ToolRequest{
-			ToolName: "run_command",
-			Args:     map[string]any{"command": "ls", "cwd": badCwd},
-		})
-		if eval.Decision != DecisionDeny {
-			t.Errorf("run_command cwd=%q eval = %#v, want DecisionDeny", badCwd, eval)
+		for _, toolName := range []string{"run_command", "execute_tmux"} {
+			eval := policy.Evaluate(ToolRequest{
+				ToolName: toolName,
+				Args:     map[string]any{"command": "ls", "cwd": badCwd},
+			})
+			if eval.Decision != DecisionDeny {
+				t.Errorf("%s cwd=%q eval = %#v, want DecisionDeny", toolName, badCwd, eval)
+			}
 		}
 	}
 

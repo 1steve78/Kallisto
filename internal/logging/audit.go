@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-const DefaultAuditLogFile = ".mcp-hub/audit.jsonl"
+const DefaultAuditLogFile = "audits/engagement-default.jsonl"
 
 type AuditDecision string
 
@@ -41,17 +41,18 @@ const (
 )
 
 type AuditEvent struct {
-	Timestamp string
-	Event     string
-	Tool      string
-	CallID    string
-	Decision  AuditDecision
-	Approval  AuditApproval
-	Execution AuditExecution
-	Duration  time.Duration
-	Reason    string
-	SafeArgs  map[string]any
-	ErrorMsg  string
+	Timestamp  string
+	Event      string
+	Engagement string
+	Tool       string
+	CallID     string
+	Decision   AuditDecision
+	Approval   AuditApproval
+	Execution  AuditExecution
+	Duration   time.Duration
+	Reason     string
+	SafeArgs   map[string]any
+	ErrorMsg   string
 }
 
 type AuditLogger struct {
@@ -149,6 +150,10 @@ func (a *AuditLogger) LogToolExecution(ctx context.Context, ev AuditEvent) {
 		slog.String("approval", string(ev.Approval)),
 		slog.String("execution", string(ev.Execution)),
 		slog.Int64("duration_ms", ev.Duration.Milliseconds()),
+	}
+
+	if strings.TrimSpace(ev.Engagement) != "" {
+		attrs = append(attrs, slog.String("engagement", ev.Engagement))
 	}
 
 	if ev.Reason != "" {

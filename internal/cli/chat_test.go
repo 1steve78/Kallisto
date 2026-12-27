@@ -359,7 +359,7 @@ func TestNewAgentDegradesGracefullyAndWritesAuditToFile(t *testing.T) {
 	}
 	cleaned = true
 
-	expectedAuditPath := filepath.Join(dir, ".mcp-hub", "audit.jsonl")
+	expectedAuditPath := filepath.Join(dir, "audits", "engagement-default.jsonl")
 	rawAudit, readErr := os.ReadFile(expectedAuditPath)
 	if readErr != nil {
 		t.Fatalf("expected audit log file at %s: %v", expectedAuditPath, readErr)
@@ -499,7 +499,7 @@ func TestChatSessionRunCommandApprovalSandboxExecutionAndAuditTrail(t *testing.T
 			}
 		}
 
-		rawAudit, err := os.ReadFile(filepath.Join(dir, ".mcp-hub", "audit.jsonl"))
+		rawAudit, err := os.ReadFile(filepath.Join(dir, "audits", "engagement-default.jsonl"))
 		if err != nil {
 			t.Fatalf("failed to read audit log: %v", err)
 		}
@@ -703,7 +703,7 @@ func TestLiveDockerSandboxStage4EndToEnd(t *testing.T) {
 		t.Fatalf("cleanup() error = %v", err)
 	}
 
-	rawAudit, err := os.ReadFile(filepath.Join(dir, ".mcp-hub", "audit.jsonl"))
+	rawAudit, err := os.ReadFile(filepath.Join(dir, "audits", "engagement-default.jsonl"))
 	if err != nil {
 		t.Fatalf("ReadFile(audit.jsonl) error = %v", err)
 	}
