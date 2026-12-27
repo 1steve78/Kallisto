@@ -248,7 +248,7 @@ func TestLoadSandboxDefaultsOverridesAndValidation(t *testing.T) {
 	if cfg.Sandbox.EngagementID != "default" {
 		t.Errorf("default EngagementID = %q", cfg.Sandbox.EngagementID)
 	}
-	if got := cfg.ResolveSandboxWorkspacePath(dir); got != filepath.Join(dir, "engagements", "default", "workspace") {
+	if got := cfg.ResolveSandboxWorkspacePath(dir); got != filepath.Join(dir, "engagements", "engagement-default") {
 		t.Errorf("ResolveSandboxWorkspacePath() = %q", got)
 	}
 
@@ -262,7 +262,7 @@ func TestLoadSandboxDefaultsOverridesAndValidation(t *testing.T) {
 	if cfg.Sandbox.WorkerURL != "http://127.0.0.1:9090" || cfg.Sandbox.EngagementID != "acme-2026" || cfg.Sandbox.TimeoutSeconds != 12 {
 		t.Errorf("unexpected sandbox env overrides: %#v", cfg.Sandbox)
 	}
-	if got := cfg.ResolveSandboxWorkspacePath(dir); got != filepath.Join(dir, "engagements", "acme-2026", "workspace") {
+	if got := cfg.ResolveSandboxWorkspacePath(dir); got != filepath.Join(dir, "engagements", "engagement-acme-2026") {
 		t.Errorf("ResolveSandboxWorkspacePath(env) = %q", got)
 	}
 

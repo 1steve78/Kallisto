@@ -13,6 +13,7 @@ import (
 
 var (
 	ErrApprovalDenied      = errors.New("operation denied by user")
+	ErrApprovalPending     = errors.New("approval input pending from client")
 	ErrNoApprovalPrompt    = errors.New("approval required but no interactive prompt handler configured")
 	ErrInvalidDecision     = errors.New("invalid or unknown approval decision")
 	ErrInvalidCallID       = errors.New("tool call ID is required for authorization")

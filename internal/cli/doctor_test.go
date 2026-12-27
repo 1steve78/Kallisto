@@ -14,7 +14,7 @@ func TestProcessDoctorPassesWhenConfigMountAndWorkerAreHealthy(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 
-	wsDir := filepath.Join(dir, "engagements", "eng-1", "workspace")
+	wsDir := filepath.Join(dir, "engagements", "engagement-eng-1")
 	if err := os.MkdirAll(wsDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

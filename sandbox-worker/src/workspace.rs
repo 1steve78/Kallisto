@@ -18,6 +18,8 @@ pub enum WorkspaceError {
     NotADirectory(String),
     #[error("cwd does not exist or is not a directory: {0}")]
     InvalidCwd(String),
+    #[error("invalid engagement id: {0}")]
+    InvalidEngagement(String),
     #[error("filesystem error: {0}")]
     Io(#[from] io::Error),
 }
@@ -99,8 +101,35 @@ impl Workspace {
         }
     }
 
+    /// Resolves and ensures an isolated per-engagement workspace directory
+    /// (`/workspace/engagement-<id>`), returning a Workspace rooted strictly inside it.
+    pub fn resolve_engagement(&self, engagement_id: &str) -> Result<Workspace, WorkspaceError> {
+        let dir_name = engagement_dir_name(engagement_id)?;
+        let resolved = self.resolve(&dir_name)?;
+        fs::create_dir_all(&resolved)?;
+        Workspace::new(&resolved)
+    }
+
     fn is_within_root(&self, target: &Path) -> bool {
         target.starts_with(&self.root)
+    }
+}
+
+fn engagement_dir_name(raw: &str) -> Result<String, WorkspaceError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(WorkspaceError::InvalidEngagement(raw.to_string()));
+    }
+
+    if trimmed.starts_with("engagement-") {
+        Ok(trimmed.to_string())
+    } else {
+        Ok(format!("engagement-{trimmed}"))
     }
 }
 
@@ -258,6 +287,13 @@ mod tests {
         assert!(ws.resolve_cwd(Some("internal")).is_ok());
         assert!(ws.resolve_cwd(Some("main.rs")).is_err());
         assert!(ws.resolve_cwd(Some("nonexistent_dir")).is_err());
+
+        let eng_ws = ws.resolve_engagement("alpha").unwrap();
+        assert!(eng_ws.root().ends_with("engagement-alpha"));
+        assert!(eng_ws.resolve_cwd(None).is_ok());
+        assert!(eng_ws.resolve("../engagement-beta").is_err());
+        assert!(ws.resolve_engagement("../escape").is_err());
+        assert!(ws.resolve_engagement("bad/id").is_err());
 
         #[cfg(unix)]
         {

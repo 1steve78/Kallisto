@@ -24,6 +24,7 @@ type SandboxExecuteRequest struct {
 	Command    string `json:"command"`
 	Timeout    *int   `json:"timeout,omitempty"`
 	Cwd        string `json:"cwd,omitempty"`
+	Engagement string `json:"engagement,omitempty"`
 	Background bool   `json:"background,omitempty"`
 }
 
@@ -48,6 +49,7 @@ type sandboxErrorBody struct {
 // to the isolated sandbox worker container; it never executes commands on the host.
 type SandboxClient struct {
 	baseURL    string
+	engagement string
 	httpClient *http.Client
 }
 
@@ -69,6 +71,17 @@ func NewSandboxClient(workerURL string) (*SandboxClient, error) {
 	}, nil
 }
 
+// WithEngagement returns a shallow copy of the client pinned to engagementID
+// (`/workspace/engagement-<id>` inside the sandbox container).
+func (c *SandboxClient) WithEngagement(engagementID string) *SandboxClient {
+	if c == nil {
+		return nil
+	}
+	clone := *c
+	clone.engagement = strings.TrimSpace(engagementID)
+	return &clone
+}
+
 // Execute submits a command to the sandbox worker via POST /execute.
 func (c *SandboxClient) Execute(ctx context.Context, req SandboxExecuteRequest) (*SandboxCommandResult, error) {
 	if strings.TrimSpace(req.Command) == "" {
@@ -79,6 +92,9 @@ func (c *SandboxClient) Execute(ctx context.Context, req SandboxExecuteRequest) 
 	}
 	if err := security.ValidateSandboxCwd(req.Cwd); err != nil {
 		return nil, err
+	}
+	if c.engagement != "" {
+		req.Engagement = c.engagement
 	}
 
 	httpTimeout := defaultSandboxRequestTimeout

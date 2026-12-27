@@ -43,9 +43,18 @@ func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	modelFlag := fs.String("model", ollamaCfg.DefaultModel, "ollama model to use")
 	fs.StringVar(modelFlag, "m", ollamaCfg.DefaultModel, "Ollama model to use (shorthand)")
+	engagementFlag := fs.String("engagement", sandboxCfg.EngagementID, "engagement ID for sandbox isolation")
+	fs.StringVar(engagementFlag, "e", sandboxCfg.EngagementID, "engagement ID (shorthand)")
 
 	if err := fs.Parse(args); err != nil {
 		return "", err
+	}
+
+	if eng := strings.TrimSpace(*engagementFlag); eng != "" {
+		if !config.IsValidEngagementID(eng) {
+			return "", fmt.Errorf("invalid engagement ID %q: must contain only alphanumeric characters, '-', or '_' (1-64 chars)", eng)
+		}
+		sandboxCfg.EngagementID = eng
 	}
 
 	model := strings.TrimSpace(*modelFlag)
@@ -210,6 +219,9 @@ func registerSandboxTools(registry *tools.Registry, sandboxCfg config.SandboxCon
 	sandboxClient, err := tools.NewSandboxClient(workerURL)
 	if err != nil {
 		return fmt.Errorf("failed to initialize sandbox client: %w", err)
+	}
+	if eng := strings.TrimSpace(sandboxCfg.EngagementID); eng != "" {
+		sandboxClient = sandboxClient.WithEngagement(eng)
 	}
 	for _, tool := range tools.NewSandboxTools(sandboxClient) {
 		if err := registry.Register(tool); err != nil {

@@ -3,6 +3,8 @@ package mcp
 import (
 	"fmt"
 	"strings"
+
+	"github.com/1steve78/mcp-hub/internal/security"
 )
 
 type ServerState string
@@ -29,6 +31,7 @@ type ServerConfig struct {
 	Args      []string
 	Env       map[string]string
 	Enabled   bool
+	Prompter  security.ApprovalPrompter
 }
 
 type Tool struct {

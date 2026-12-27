@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"os/exec"
 	"sync"
 
+	"github.com/1steve78/mcp-hub/internal/security"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -21,14 +23,54 @@ type Client struct {
 }
 
 func NewClient(cfg ServerConfig) *Client {
+	var clientOpts *mcp.ClientOptions
+	if cfg.Prompter != nil {
+		clientOpts = &mcp.ClientOptions{
+			ElicitationHandler: makeElicitationHandler(cfg.Prompter),
+		}
+	}
+
 	sdkClient := mcp.NewClient(&mcp.Implementation{
 		Name:    "mcp-hub",
 		Version: "0.1.0",
-	}, nil)
+	}, clientOpts)
 
 	return &Client{
 		cfg:    cfg,
 		client: sdkClient,
+	}
+}
+
+func makeElicitationHandler(prompter security.ApprovalPrompter) func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+	return func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		approvalReq := security.ApprovalRequest{
+			ToolName:  "mcp",
+			Category:  security.PermMCP,
+			RiskLevel: security.RiskHigh,
+		}
+		if req != nil && req.Params != nil {
+			approvalReq.Reason = req.Params.Message
+			if rawMeta, ok := req.Params.Meta["approval_request"]; ok && rawMeta != nil {
+				if encoded, err := json.Marshal(rawMeta); err == nil {
+					_ = json.Unmarshal(encoded, &approvalReq)
+				}
+			}
+		}
+
+		decision, err := prompter.PromptApproval(ctx, approvalReq)
+		if err != nil {
+			return nil, err
+		}
+		if decision == security.ApprovalAllow {
+			return &mcp.ElicitResult{
+				Action:  "accept",
+				Content: map[string]any{"decision": "allow"},
+			}, nil
+		}
+		return &mcp.ElicitResult{
+			Action:  "decline",
+			Content: map[string]any{"decision": "deny"},
+		}, nil
 	}
 }
 

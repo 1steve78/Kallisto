@@ -18,7 +18,9 @@ func Run(args []string) error {
 		return err
 	}
 
-	fmt.Println(out)
+	if out != "" {
+		fmt.Println(out)
+	}
 	return nil
 }
 
@@ -59,6 +61,9 @@ func process(arg []string) (string, error) {
 	case "doctor":
 		return runDoctor(cfg, rest[1:])
 
+	case "mcp":
+		return runMCPCommand(cfg, rest[1:])
+
 	default:
 		return printHelp(), fmt.Errorf("unknown command: %s", rest[0])
 	}
@@ -98,9 +103,13 @@ func extractConfigFlag(args []string) (configPath string, rest []string, err err
 		return configPath, rest, nil
 	}
 
-	// Preserve subcommand and scan leading flags immediately following it.
+	// Preserve subcommand (and nested subcommands like "mcp serve") and scan flags.
 	rest = append(rest, args[i])
 	i++
+	if rest[0] == "mcp" && i < len(args) && args[i] == "serve" {
+		rest = append(rest, args[i])
+		i++
+	}
 
 	for i < len(args) {
 		arg := args[i]
@@ -126,7 +135,7 @@ func extractConfigFlag(args []string) (configPath string, rest []string, err err
 		}
 
 		rest = append(rest, arg)
-		if (arg == "--model" || arg == "-m" || arg == "--timeout") && i+1 < len(args) {
+		if isValueFlag(arg) && i+1 < len(args) {
 			rest = append(rest, args[i+1])
 			i += 2
 			continue
@@ -135,6 +144,15 @@ func extractConfigFlag(args []string) (configPath string, rest []string, err err
 	}
 
 	return configPath, rest, nil
+}
+
+func isValueFlag(arg string) bool {
+	switch arg {
+	case "--model", "-m", "--timeout", "--engagement", "-e", "--workspace", "--sandbox-url", "--audit-file":
+		return true
+	default:
+		return false
+	}
 }
 
 func isConfigFlagName(arg string) bool {
@@ -164,6 +182,7 @@ Commands:
   chat      Start a chat session (--model, -m)
   servers   Inspect configured MCP servers (--no-connect, --tools, --json, --timeout)
   doctor    Verify config, host workspace mount, and sandbox worker health (--json, --timeout)
+  mcp       Run MCP server commands (mcp serve [--engagement <id>])
   help      Show this help message`
 }
 

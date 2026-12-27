@@ -209,8 +209,8 @@ func (c *Config) Validate() error {
 	if c.Sandbox.EngagementID == "" {
 		c.Sandbox.EngagementID = "default"
 	}
-	if c.Sandbox.EngagementID == "." || strings.Contains(c.Sandbox.EngagementID, "..") || strings.ContainsAny(c.Sandbox.EngagementID, `/\`) {
-		return fmt.Errorf("sandbox.engagement_id %q cannot contain path separators or traversal segments", c.Sandbox.EngagementID)
+	if !IsValidEngagementID(c.Sandbox.EngagementID) {
+		return fmt.Errorf("sandbox.engagement_id %q must contain only alphanumeric characters, '-', or '_' (1-64 chars)", c.Sandbox.EngagementID)
 	}
 
 	if c.Sandbox.TimeoutSeconds <= 0 {
@@ -268,8 +268,34 @@ func (c *Config) EnabledMCPServers() []MCPServerConfig {
 	return enabled
 }
 
-// ResolveSandboxWorkspacePath returns the host-side directory backing the sandbox `/workspace`
-// mount, defaulting to `<baseDir>/engagements/<engagement_id>/workspace`.
+// EngagementDirName returns the canonical per-engagement directory name (`engagement-<id>`).
+func EngagementDirName(id string) string {
+	trimmed := strings.TrimSpace(id)
+	if trimmed == "" {
+		trimmed = "default"
+	}
+	if strings.HasPrefix(trimmed, "engagement-") {
+		return trimmed
+	}
+	return "engagement-" + trimmed
+}
+
+func IsValidEngagementID(id string) bool {
+	if len(id) == 0 || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		b := id[i]
+		isAlphaNum := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+		if !isAlphaNum && b != '-' && b != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+// ResolveSandboxWorkspacePath returns the host-side directory backing the per-engagement
+// sandbox workspace (`/workspace/engagement-<id>` -> `<baseDir>/engagements/engagement-<id>`).
 func (c *Config) ResolveSandboxWorkspacePath(baseDir string) string {
 	explicit := strings.TrimSpace(c.Sandbox.WorkspacePath)
 	if explicit != "" {
@@ -279,9 +305,5 @@ func (c *Config) ResolveSandboxWorkspacePath(baseDir string) string {
 		return filepath.Join(baseDir, explicit)
 	}
 
-	engID := strings.TrimSpace(c.Sandbox.EngagementID)
-	if engID == "" {
-		engID = "default"
-	}
-	return filepath.Join(baseDir, "engagements", engID, "workspace")
+	return filepath.Join(baseDir, "engagements", EngagementDirName(c.Sandbox.EngagementID))
 }

@@ -34,6 +34,7 @@ struct ExecuteRequest {
     command: String,
     timeout: Option<u64>,
     cwd: Option<String>,
+    engagement: Option<String>,
     #[serde(default)]
     background: bool,
 }
@@ -185,8 +186,28 @@ async fn execute(
         }
     };
 
-    let resolved_cwd = state
-        .workspace
+    let scoped_workspace = match req
+        .engagement
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(eng_id) => state.workspace.resolve_engagement(eng_id).map_err(|err| {
+            warn!(error = %err, engagement = eng_id, "rejected engagement workspace");
+            match err {
+                WorkspaceError::PathEscapesRoot(_) => {
+                    ApiError::Forbidden("path_escapes_workspace", err.to_string())
+                }
+                WorkspaceError::InvalidEngagement(_) => {
+                    ApiError::BadRequest("invalid_engagement", err.to_string())
+                }
+                other => ApiError::Internal(other.to_string()),
+            }
+        })?,
+        None => state.workspace.clone(),
+    };
+
+    let resolved_cwd = scoped_workspace
         .resolve_cwd(req.cwd.as_deref())
         .map_err(|err| {
             warn!(error = %err, requested_cwd = ?req.cwd, "rejected cwd");
@@ -459,6 +480,44 @@ mod tests {
         assert_eq!(code, 404);
         let not_found: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(not_found["code"], "command_not_found");
+
+        // Engagement isolation: auto-creates /workspace/engagement-alpha and rejects cross-engagement escape.
+        let eng_payload = serde_json::json!({
+            "command": "echo eng_ok",
+            "engagement": "alpha"
+        })
+        .to_string();
+        let (code, body) = send_raw_http(
+            addr,
+            format!(
+                "POST /execute HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                eng_payload.len(),
+                eng_payload
+            ),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let eng_res: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert!(eng_res["stdout"].as_str().unwrap().contains("eng_ok"));
+
+        let eng_escape = serde_json::json!({
+            "command": "ls",
+            "engagement": "alpha",
+            "cwd": "../engagement-beta"
+        })
+        .to_string();
+        let (code, body) = send_raw_http(
+            addr,
+            format!(
+                "POST /execute HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                eng_escape.len(),
+                eng_escape
+            ),
+        )
+        .await;
+        assert_eq!(code, 403);
+        let eng_err: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(eng_err["code"], "path_escapes_workspace");
 
         handle.abort();
     }

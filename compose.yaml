@@ -25,7 +25,7 @@ services:
     ports:
       - "127.0.0.1:${SANDBOX_PORT:-8080}:8080"
     volumes:
-      - "./engagements/${ENGAGEMENT_ID:-default}/workspace:/workspace"
+      - "./engagements:/workspace"
     cap_drop:
       - ALL
     cap_add:
