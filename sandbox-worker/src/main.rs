@@ -2,13 +2,13 @@ mod executor;
 mod workspace;
 
 use axum::{
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
-use executor::{run_command, ExecConfig};
+use executor::{CommandRegistry, CommandSnapshot, ExecConfig};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tracing::{info, warn};
@@ -20,6 +20,7 @@ const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024;
 struct AppState {
     workspace: Workspace,
     exec_cfg: ExecConfig,
+    commands: Arc<CommandRegistry>,
 }
 
 #[derive(Serialize)]
@@ -33,16 +34,8 @@ struct ExecuteRequest {
     command: String,
     timeout: Option<u64>,
     cwd: Option<String>,
-}
-
-#[derive(Serialize)]
-struct ExecuteResponse {
-    stdout: String,
-    stderr: String,
-    exit_code: i32,
-    timed_out: bool,
-    truncated: bool,
-    duration_ms: u64,
+    #[serde(default)]
+    background: bool,
 }
 
 #[derive(Serialize)]
@@ -54,6 +47,7 @@ struct ErrorBody {
 enum ApiError {
     BadRequest(&'static str, String),
     Forbidden(&'static str, String),
+    NotFound(&'static str, String),
     ServiceUnavailable(String),
     Internal(String),
 }
@@ -63,6 +57,7 @@ impl IntoResponse for ApiError {
         let (status, code, msg) = match self {
             ApiError::BadRequest(c, m) => (StatusCode::BAD_REQUEST, c, m),
             ApiError::Forbidden(c, m) => (StatusCode::FORBIDDEN, c, m),
+            ApiError::NotFound(c, m) => (StatusCode::NOT_FOUND, c, m),
             ApiError::ServiceUnavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, "unhealthy", m),
             ApiError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error", m),
         };
@@ -74,6 +69,8 @@ fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/execute", post(execute))
+        .route("/commands/{id}", get(command_status))
+        .route("/commands/{id}/kill", post(kill_command))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -125,6 +122,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState {
         workspace,
         exec_cfg,
+        commands: Arc::new(CommandRegistry::new()),
     });
     let app = build_router(state);
 
@@ -155,7 +153,7 @@ async fn healthz(State(state): State<Arc<AppState>>) -> Result<Json<HealthRespon
 async fn execute(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ExecuteRequest>,
-) -> Result<Json<ExecuteResponse>, ApiError> {
+) -> Result<(StatusCode, Json<CommandSnapshot>), ApiError> {
     if req.command.trim().is_empty() {
         return Err(ApiError::BadRequest(
             "empty_command",
@@ -203,27 +201,67 @@ async fn execute(
             }
         })?;
 
-    let outcome = run_command(&req.command, &resolved_cwd, timeout, &state.exec_cfg)
-        .await
+    let tracked = state
+        .commands
+        .spawn_tracked(&req.command, &resolved_cwd, timeout, &state.exec_cfg)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    if req.background {
+        let snapshot = tracked.snapshot();
+        info!(
+            command_id = %snapshot.command_id,
+            cwd = %resolved_cwd.display(),
+            "started background command"
+        );
+        return Ok((StatusCode::ACCEPTED, Json(snapshot)));
+    }
+
+    let outcome = tracked.wait_finished().await;
     info!(
+        command_id = %outcome.command_id,
         cwd = %resolved_cwd.display(),
-        exit_code = outcome.exit_code,
+        status = ?outcome.status,
+        exit_code = ?outcome.exit_code,
         timed_out = outcome.timed_out,
         truncated = outcome.truncated,
         duration_ms = outcome.duration_ms,
         "executed command"
     );
 
-    Ok(Json(ExecuteResponse {
-        stdout: outcome.stdout,
-        stderr: outcome.stderr,
-        exit_code: outcome.exit_code,
-        timed_out: outcome.timed_out,
-        truncated: outcome.truncated,
-        duration_ms: outcome.duration_ms,
-    }))
+    Ok((StatusCode::OK, Json(outcome)))
+}
+
+async fn command_status(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<CommandSnapshot>, ApiError> {
+    let Some(tracked) = state.commands.get(&id) else {
+        return Err(ApiError::NotFound(
+            "command_not_found",
+            format!("unknown command id: {id}"),
+        ));
+    };
+    Ok(Json(tracked.snapshot()))
+}
+
+async fn kill_command(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<CommandSnapshot>, ApiError> {
+    let Some(tracked) = state.commands.get(&id) else {
+        return Err(ApiError::NotFound(
+            "command_not_found",
+            format!("unknown command id: {id}"),
+        ));
+    };
+    let snapshot = tracked.kill().await;
+    info!(
+        command_id = %snapshot.command_id,
+        status = ?snapshot.status,
+        exit_code = ?snapshot.exit_code,
+        "kill_command completed"
+    );
+    Ok(Json(snapshot))
 }
 
 async fn shutdown_signal() {
@@ -257,6 +295,7 @@ mod tests {
         let state = Arc::new(AppState {
             workspace: Workspace::new(&ws).unwrap(),
             exec_cfg: ExecConfig::default(),
+            commands: Arc::new(CommandRegistry::new()),
         });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -319,6 +358,8 @@ mod tests {
         assert_eq!(code, 200);
         let exec_res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(exec_res["exit_code"], 0);
+        assert_eq!(exec_res["status"], "completed");
+        assert!(exec_res["command_id"].as_str().unwrap().starts_with("cmd-"));
         assert!(exec_res["stdout"].as_str().unwrap().contains("sandbox_ok"));
 
         let escape_payload = serde_json::json!({
@@ -352,6 +393,72 @@ mod tests {
         assert_eq!(code, 400);
         let bad_res: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(bad_res["code"], "empty_command");
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn background_execute_status_and_kill_endpoints_work() {
+        let (addr, _ws, handle) = spawn_test_server().await;
+
+        #[cfg(windows)]
+        let bg_cmd = "echo async_hi & ping -n 10 127.0.0.1 >nul";
+        #[cfg(not(windows))]
+        let bg_cmd = "echo async_hi; sleep 10";
+
+        let payload = serde_json::json!({
+            "command": bg_cmd,
+            "timeout": 15,
+            "background": true
+        })
+        .to_string();
+        let (code, body) = send_raw_http(
+            addr,
+            format!(
+                "POST /execute HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                payload.len(),
+                payload
+            ),
+        )
+        .await;
+        assert_eq!(code, 202);
+        let started: serde_json::Value = serde_json::from_str(&body).unwrap();
+        let cmd_id = started["command_id"].as_str().unwrap().to_string();
+        assert_eq!(started["status"], "running");
+
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        let (code, body) = send_raw_http(
+            addr,
+            format!("GET /commands/{cmd_id} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let polled: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(polled["command_id"], cmd_id);
+        assert!(polled["stdout"].as_str().unwrap().contains("async_hi"));
+
+        let (code, body) = send_raw_http(
+            addr,
+            format!(
+                "POST /commands/{cmd_id}/kill HTTP/1.1\r\nHost: {addr}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(code, 200);
+        let killed: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(killed["status"], "killed");
+
+        let (code, body) = send_raw_http(
+            addr,
+            format!(
+                "GET /commands/cmd-does-not-exist HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert_eq!(code, 404);
+        let not_found: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(not_found["code"], "command_not_found");
 
         handle.abort();
     }

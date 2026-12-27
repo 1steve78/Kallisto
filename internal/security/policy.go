@@ -56,25 +56,28 @@ func DefaultPolicy(workspace *Workspace) *Policy {
 	return &Policy{
 		workspace: workspace,
 		toolCategories: map[string]PermissionCategory{
-			"get_time":     PermRead,
-			"read_file":    PermRead,
-			"list_files":   PermRead,
-			"search_files": PermSearch,
-			"grep_search":  PermSearch,
-			"git_status":   PermGitRead,
-			"git_diff":     PermGitRead,
-			"git_log":      PermGitRead,
-			"write_file":   PermWrite,
-			"edit_file":    PermWrite,
-			"run_command":  PermExecute,
-			"delete_file":  PermDelete,
+			"get_time":       PermRead,
+			"read_file":      PermRead,
+			"list_files":     PermRead,
+			"search_files":   PermSearch,
+			"grep_search":    PermSearch,
+			"git_status":     PermGitRead,
+			"git_diff":       PermGitRead,
+			"git_log":        PermGitRead,
+			"write_file":     PermWrite,
+			"edit_file":      PermWrite,
+			"run_command":    PermExecute,
+			"command_status": PermExecute,
+			"command_output": PermExecute,
+			"kill_command":   PermExecute,
+			"delete_file":    PermDelete,
 		},
 		categoryRules: map[PermissionCategory]Decision{
 			PermRead:    DecisionAllow,
 			PermSearch:  DecisionAllow,
 			PermGitRead: DecisionAllow,
 			PermWrite:   DecisionRequireApproval,
-			PermExecute: DecisionDeny,
+			PermExecute: DecisionRequireApproval,
 			PermDelete:  DecisionDeny,
 			PermMCP:     DecisionRequireApproval,
 		},
@@ -155,6 +158,20 @@ func (p *Policy) validateToolPaths(toolName string, args map[string]any) (map[st
 	sanitized := make(map[string]any, len(args))
 	for k, v := range args {
 		sanitized[k] = v
+	}
+
+	if toolName == "run_command" {
+		if rawCwd, exists := args["cwd"]; exists && rawCwd != nil {
+			cwdStr, ok := rawCwd.(string)
+			if !ok {
+				return nil, fmt.Errorf("path argument %q must be a string, got %T", "cwd", rawCwd)
+			}
+			if err := ValidateSandboxCwd(cwdStr); err != nil {
+				return nil, err
+			}
+			sanitized["cwd"] = strings.TrimSpace(cwdStr)
+		}
+		return sanitized, nil
 	}
 
 	expectedKeys, hasPaths := p.pathArgKeys[toolName]

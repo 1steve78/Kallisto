@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -119,4 +120,23 @@ func resolveSymlinksAllowMissing(target string) (string, error) {
 		current = parent
 	}
 
+}
+
+// ValidateSandboxCwd validates that an optional sandbox working directory stays
+// relative within `/workspace` without rewriting it into a host filesystem path.
+func ValidateSandboxCwd(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+
+	if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, `\`) || filepath.IsAbs(trimmed) || (len(trimmed) >= 2 && trimmed[1] == ':') {
+		return fmt.Errorf("%w: %q", ErrPathEscapesRoot, raw)
+	}
+
+	clean := path.Clean(filepath.ToSlash(trimmed))
+	if clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return fmt.Errorf("%w: %q", ErrPathEscapesRoot, raw)
+	}
+	return nil
 }

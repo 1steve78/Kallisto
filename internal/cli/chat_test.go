@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -78,7 +79,7 @@ func TestAgentClearResetsHistory(t *testing.T) {
 		DefaultModel:   "test-model",
 		TimeoutSeconds: 1,
 	})
-	executor, _, cleanup, err := newAgent(client, config.OllamaConfig{}, nil, config.LoggingConfig{})
+	executor, _, cleanup, err := newAgent(client, config.OllamaConfig{}, nil, config.LoggingConfig{}, config.SandboxConfig{})
 	if err != nil {
 		t.Fatalf("newAgent returned error: %v", err)
 	}
@@ -277,7 +278,7 @@ func TestNewAgentDegradesGracefullyAndWritesAuditToFile(t *testing.T) {
 		},
 	}
 
-	executor, manager, cleanup, err := newAgent(client, config.OllamaConfig{}, servers, config.LoggingConfig{})
+	executor, manager, cleanup, err := newAgent(client, config.OllamaConfig{}, servers, config.LoggingConfig{}, config.SandboxConfig{})
 	if err != nil {
 		t.Fatalf("newAgent() should degrade gracefully on failed MCP server, got error: %v", err)
 	}
@@ -369,5 +370,354 @@ func TestNewAgentDegradesGracefullyAndWritesAuditToFile(t *testing.T) {
 	}
 	if auditRecord["event"] != "tool_execution" || auditRecord["tool"] != "get_time" {
 		t.Fatalf("unexpected audit record: %#v", auditRecord)
+	}
+}
+
+func TestChatSessionRunCommandApprovalSandboxExecutionAndAuditTrail(t *testing.T) {
+	runCase := func(t *testing.T, argsJSON, approvalInput, wantReply string, wantWorkerCalls int, wantDecision, wantApproval, wantExec string) {
+		t.Helper()
+
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		var workerCalls int
+		worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			workerCalls++
+			if r.Method != http.MethodPost || r.URL.Path != "/execute" {
+				http.NotFound(w, r)
+				return
+			}
+			var req tools.SandboxExecuteRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			exit0 := 0
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(tools.SandboxCommandResult{
+				CommandID:  "cmd-101",
+				Status:     "completed",
+				Stdout:     "from_sandbox\n",
+				ExitCode:   &exit0,
+				DurationMS: 4,
+			})
+		}))
+		defer worker.Close()
+
+		turn := 0
+		var secondTurnToolOutput string
+		mockOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/chat" {
+				http.NotFound(w, r)
+				return
+			}
+			var req ollama.ChatRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			turn++
+			w.Header().Set("Content-Type", "application/json")
+			var msg ollama.Message
+			if turn == 1 {
+				msg = ollama.Message{
+					Role: ollama.RoleAssistant,
+					ToolCalls: []ollama.ToolCall{{
+						ID: "call-run-1",
+						Function: ollama.FunctionCall{
+							Name:      "run_command",
+							Arguments: json.RawMessage(argsJSON),
+						},
+					}},
+				}
+			} else {
+				if len(req.Messages) > 0 {
+					secondTurnToolOutput = req.Messages[len(req.Messages)-1].Content
+				}
+				msg = ollama.Message{
+					Role:    ollama.RoleAssistant,
+					Content: wantReply,
+				}
+			}
+			_ = json.NewEncoder(w).Encode(ollama.ChatResponse{
+				Model:   "test-model",
+				Message: msg,
+				Done:    true,
+			})
+		}))
+		defer mockOllama.Close()
+
+		client := ollama.NewClient(config.OllamaConfig{
+			BaseURL:        mockOllama.URL,
+			DefaultModel:   "test-model",
+			TimeoutSeconds: 5,
+		})
+
+		var sessionOut bytes.Buffer
+		executor, _, cleanup, err := newAgentWithIO(
+			client,
+			config.OllamaConfig{},
+			nil,
+			config.LoggingConfig{},
+			config.SandboxConfig{WorkerURL: worker.URL, EngagementID: "default", TimeoutSeconds: 5},
+			strings.NewReader(approvalInput),
+			&sessionOut,
+		)
+		if err != nil {
+			t.Fatalf("newAgentWithIO() error = %v", err)
+		}
+
+		reply, err := executor.Run(context.Background(), "Run echo in sandbox")
+		if closeErr := cleanup(); closeErr != nil {
+			t.Fatalf("cleanup() error = %v", closeErr)
+		}
+		if err != nil {
+			t.Fatalf("executor.Run() error = %v", err)
+		}
+		if reply != wantReply {
+			t.Fatalf("reply = %q, want %q", reply, wantReply)
+		}
+		if workerCalls != wantWorkerCalls {
+			t.Fatalf("worker HTTP calls = %d, want %d", workerCalls, wantWorkerCalls)
+		}
+		if wantWorkerCalls > 0 && !strings.Contains(secondTurnToolOutput, "from_sandbox") {
+			t.Fatalf("agent loop did not receive sandbox output: %q", secondTurnToolOutput)
+		}
+
+		if wantApproval == "user_approved" {
+			rendered := sessionOut.String()
+			for _, want := range []string{
+				"TOOL APPROVAL",
+				"Tool:      run_command",
+				"Action:    Execute Command (Risk: HIGH)",
+				"Resource:  echo from_sandbox",
+				"->Allowed once",
+			} {
+				if !strings.Contains(rendered, want) {
+					t.Errorf("approval prompt missing %q:\n%s", want, rendered)
+				}
+			}
+		}
+
+		rawAudit, err := os.ReadFile(filepath.Join(dir, ".mcp-hub", "audit.jsonl"))
+		if err != nil {
+			t.Fatalf("failed to read audit log: %v", err)
+		}
+		var rec map[string]any
+		if err := json.Unmarshal(bytes.TrimSpace(rawAudit), &rec); err != nil {
+			t.Fatalf("invalid audit JSON %q: %v", string(rawAudit), err)
+		}
+		if rec["tool"] != "run_command" || rec["decision"] != wantDecision || rec["approval"] != wantApproval || rec["execution"] != wantExec {
+			t.Fatalf("unexpected audit record: %#v", rec)
+		}
+	}
+
+	t.Run("approved executes in sandbox worker with full audit trail", func(t *testing.T) {
+		runCase(
+			t,
+			`{"command":"echo from_sandbox","cwd":"sub","timeout":5}`,
+			"a\n",
+			"Sandbox printed from_sandbox.",
+			1,
+			"allowed",
+			"user_approved",
+			"success",
+		)
+	})
+
+	t.Run("denied blocks sandbox worker call and records audit", func(t *testing.T) {
+		runCase(
+			t,
+			`{"command":"echo from_sandbox"}`,
+			"d\n",
+			"Denied by user.",
+			0,
+			"denied",
+			"user_denied",
+			"skipped",
+		)
+	})
+
+	t.Run("escaping cwd blocked by policy before approval prompt or worker call", func(t *testing.T) {
+		runCase(
+			t,
+			`{"command":"ls","cwd":"../../etc"}`,
+			"",
+			"Blocked by policy.",
+			0,
+			"denied",
+			"policy_blocked",
+			"skipped",
+		)
+	})
+}
+
+func TestLiveDockerSandboxStage4EndToEnd(t *testing.T) {
+	if os.Getenv("MCP_HUB_LIVE_DOCKER") != "1" {
+		t.Skip("set MCP_HUB_LIVE_DOCKER=1 to run against live Docker sandbox worker")
+	}
+
+	workerURL := os.Getenv("MCP_HUB_SANDBOX_URL")
+	if strings.TrimSpace(workerURL) == "" {
+		workerURL = "http://127.0.0.1:8080"
+	}
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	turn := 0
+	var capturedCommandID string
+	var toolOutputs []string
+	mockOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			http.NotFound(w, r)
+			return
+		}
+		var req ollama.ChatRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if len(req.Messages) > 0 && req.Messages[len(req.Messages)-1].Role == ollama.RoleTool {
+			lastContent := req.Messages[len(req.Messages)-1].Content
+			toolOutputs = append(toolOutputs, lastContent)
+			var parsed tools.SandboxCommandResult
+			if json.Unmarshal([]byte(lastContent), &parsed) == nil && parsed.CommandID != "" {
+				capturedCommandID = parsed.CommandID
+			}
+		}
+
+		turn++
+		w.Header().Set("Content-Type", "application/json")
+		var msg ollama.Message
+		switch turn {
+		case 1:
+			msg = ollama.Message{
+				Role: ollama.RoleAssistant,
+				ToolCalls: []ollama.ToolCall{{
+					ID: "live-fg-1",
+					Function: ollama.FunctionCall{
+						Name:      "run_command",
+						Arguments: json.RawMessage(`{"command":"uname -s && pwd && echo live_docker_ok","timeout":10}`),
+					},
+				}},
+			}
+		case 2:
+			msg = ollama.Message{
+				Role: ollama.RoleAssistant,
+				ToolCalls: []ollama.ToolCall{{
+					ID: "live-bg-2",
+					Function: ollama.FunctionCall{
+						Name:      "run_command",
+						Arguments: json.RawMessage(`{"command":"echo live_bg_stream; sleep 10","timeout":15,"background":true}`),
+					},
+				}},
+			}
+		case 3:
+			time.Sleep(150 * time.Millisecond)
+			msg = ollama.Message{
+				Role: ollama.RoleAssistant,
+				ToolCalls: []ollama.ToolCall{{
+					ID: "live-out-3",
+					Function: ollama.FunctionCall{
+						Name:      "command_output",
+						Arguments: json.RawMessage(fmt.Sprintf(`{"command_id":%q,"stream":"stdout"}`, capturedCommandID)),
+					},
+				}},
+			}
+		case 4:
+			msg = ollama.Message{
+				Role: ollama.RoleAssistant,
+				ToolCalls: []ollama.ToolCall{{
+					ID: "live-kill-4",
+					Function: ollama.FunctionCall{
+						Name:      "kill_command",
+						Arguments: json.RawMessage(fmt.Sprintf(`{"command_id":%q}`, capturedCommandID)),
+					},
+				}},
+			}
+		default:
+			msg = ollama.Message{
+				Role:    ollama.RoleAssistant,
+				Content: "Live Docker sandbox lifecycle complete.",
+			}
+		}
+
+		_ = json.NewEncoder(w).Encode(ollama.ChatResponse{
+			Model:   "test-model",
+			Message: msg,
+			Done:    true,
+		})
+	}))
+	defer mockOllama.Close()
+
+	client := ollama.NewClient(config.OllamaConfig{
+		BaseURL:        mockOllama.URL,
+		DefaultModel:   "test-model",
+		TimeoutSeconds: 10,
+	})
+
+	var sessionOut bytes.Buffer
+	executor, _, cleanup, err := newAgentWithIO(
+		client,
+		config.OllamaConfig{},
+		nil,
+		config.LoggingConfig{},
+		config.SandboxConfig{WorkerURL: workerURL, EngagementID: "default", TimeoutSeconds: 5},
+		strings.NewReader("a\na\na\na\n"),
+		&sessionOut,
+	)
+	if err != nil {
+		t.Fatalf("newAgentWithIO() error = %v", err)
+	}
+	defer func() {
+		if err := cleanup(); err != nil {
+			t.Fatalf("cleanup() error = %v", err)
+		}
+	}()
+
+	reply, err := executor.Run(context.Background(), "Run live sandbox verification")
+	if err != nil {
+		t.Fatalf("executor.Run() error = %v", err)
+	}
+	if reply != "Live Docker sandbox lifecycle complete." {
+		t.Fatalf("reply = %q", reply)
+	}
+	if len(toolOutputs) != 4 {
+		t.Fatalf("expected 4 tool outputs, got %d: %#v", len(toolOutputs), toolOutputs)
+	}
+	if !strings.Contains(toolOutputs[0], "live_docker_ok") || !strings.Contains(toolOutputs[0], "/workspace") {
+		t.Errorf("foreground sandbox output missing expected text: %s", toolOutputs[0])
+	}
+	if !strings.Contains(toolOutputs[1], `"status": "running"`) {
+		t.Errorf("background start output unexpected: %s", toolOutputs[1])
+	}
+	if !strings.Contains(toolOutputs[2], "live_bg_stream") {
+		t.Errorf("command_output missing background stdout: %s", toolOutputs[2])
+	}
+	if !strings.Contains(toolOutputs[3], `"status": "killed"`) {
+		t.Errorf("kill_command output unexpected: %s", toolOutputs[3])
+	}
+
+	if err := cleanup(); err != nil {
+		t.Fatalf("cleanup() error = %v", err)
+	}
+
+	rawAudit, err := os.ReadFile(filepath.Join(dir, ".mcp-hub", "audit.jsonl"))
+	if err != nil {
+		t.Fatalf("ReadFile(audit.jsonl) error = %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawAudit)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 audit records, got %d:\n%s", len(lines), string(rawAudit))
+	}
+	for i, wantTool := range []string{"run_command", "run_command", "command_output", "kill_command"} {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &rec); err != nil {
+			t.Fatalf("audit line %d invalid JSON: %v", i, err)
+		}
+		if rec["tool"] != wantTool || rec["decision"] != "allowed" || rec["approval"] != "user_approved" || rec["execution"] != "success" {
+			t.Errorf("audit line %d = %#v, want allowed/user_approved/success for %s", i, rec, wantTool)
+		}
 	}
 }

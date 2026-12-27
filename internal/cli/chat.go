@@ -34,11 +34,12 @@ For repository questions, follow these rules:
 - Never call unrelated tools, such as get_time, for repository questions. Do not announce a future search or action; perform it using a tool call first.
 - Only report facts present in tool results. Never invent file contents, paths, or Git status. If a tool fails, explain the failure instead of guessing.
 
-All repository tools are read-only and restricted to the workspace.`
+All repository tools (list_files, read_file, search_files, git_status, git_diff) are read-only on the local workspace.
+Command execution tools (run_command, command_status, command_output, kill_command) execute exclusively inside the isolated sandbox container (/workspace) and require explicit user approval.`
 
 const mcpStartupTimeout = 30 * time.Second
 
-func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, args []string) (output string, runErr error) {
+func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig, args []string) (output string, runErr error) {
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	modelFlag := fs.String("model", ollamaCfg.DefaultModel, "ollama model to use")
 	fs.StringVar(modelFlag, "m", ollamaCfg.DefaultModel, "Ollama model to use (shorthand)")
@@ -72,7 +73,7 @@ func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []
 	timeout := time.Duration(ollamaCfg.TimeoutSeconds) * time.Second
 	ollamaCfg.DefaultModel = model
 	client = ollama.NewClient(ollamaCfg)
-	executor, mcpManager, cleanup, err := newAgent(client, ollamaCfg, mcpServers, loggingCfg)
+	executor, mcpManager, cleanup, err := newAgent(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg)
 	if err != nil {
 		return "", err
 	}
@@ -112,7 +113,18 @@ func resolveDefaultModel(configured string, models []ollama.Model) (string, erro
 	return "", fmt.Errorf("configured Ollama model %q is not installed; install it with 'ollama pull %s' or pass --model", configured, configured)
 }
 
-func newAgent(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig) (*agent.Agent, *mcphub.Manager, func() error, error) {
+func newAgent(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig) (*agent.Agent, *mcphub.Manager, func() error, error) {
+	return newAgentWithIO(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg, os.Stdin, os.Stdout)
+}
+
+func newAgentWithIO(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig, in io.Reader, out io.Writer) (*agent.Agent, *mcphub.Manager, func() error, error) {
+	if in == nil {
+		in = os.Stdin
+	}
+	if out == nil {
+		out = os.Stdout
+	}
+
 	workspaceRoot, err := os.Getwd()
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to determine workspace root: %w", err)
@@ -120,6 +132,9 @@ func newAgent(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers [
 
 	registry, err := newToolRegistry(workspaceRoot)
 	if err != nil {
+		return nil, nil, nil, err
+	}
+	if err := registerSandboxTools(registry, sandboxCfg); err != nil {
 		return nil, nil, nil, err
 	}
 
@@ -150,21 +165,21 @@ func newAgent(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers [
 		})
 	}
 	policy := security.DefaultPolicy(workspace)
-	prompter := NewTerminalPrompter(os.Stdin, os.Stdout)
+	prompter := NewTerminalPrompter(in, out)
 	approvals := security.NewApprovalManager(prompter)
 
 	hooks := agent.Hooks{
 		OnAssistantThought: func(content string) {
-			fmt.Printf("\nThinking: %s\n", content)
+			fmt.Fprintf(out, "\nThinking: %s\n", content)
 		},
 		OnToolCall: func(name string, args json.RawMessage) {
-			fmt.Printf("[Tool requested: %s]\n", name)
+			fmt.Fprintf(out, "[Tool requested: %s]\n", name)
 		},
 		OnToolResult: func(name string, res tools.Result) {
 			if res.IsError {
-				fmt.Printf("[Tool failed: %s] %s\n", name, res.Content)
+				fmt.Fprintf(out, "[Tool failed: %s] %s\n", name, res.Content)
 			} else {
-				fmt.Printf("[Tool result: %s] %s\n", name, res.Content)
+				fmt.Fprintf(out, "[Tool result: %s] %s\n", name, res.Content)
 			}
 		},
 	}
@@ -185,6 +200,23 @@ func newAgent(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers [
 		return errors.Join(errs...)
 	}
 	return executor, manager, cleanup, nil
+}
+
+func registerSandboxTools(registry *tools.Registry, sandboxCfg config.SandboxConfig) error {
+	workerURL := strings.TrimSpace(sandboxCfg.WorkerURL)
+	if workerURL == "" {
+		workerURL = "http://127.0.0.1:8080"
+	}
+	sandboxClient, err := tools.NewSandboxClient(workerURL)
+	if err != nil {
+		return fmt.Errorf("failed to initialize sandbox client: %w", err)
+	}
+	for _, tool := range tools.NewSandboxTools(sandboxClient) {
+		if err := registry.Register(tool); err != nil {
+			return fmt.Errorf("failed to register sandbox tool %q: %w", tool.Name(), err)
+		}
+	}
+	return nil
 }
 
 func resolveAuditLogPath(workspaceRoot, configuredPath string) string {

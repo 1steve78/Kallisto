@@ -86,3 +86,39 @@ func TestApprovalRejectsChangedArguments(t *testing.T) {
 		t.Fatalf("changed arguments error = %v, want %v", err, ErrApprovalMismatch)
 	}
 }
+
+func TestPolicyGatesRunCommandFamilyAndRejectsEscapingCwd(t *testing.T) {
+	workspace, err := NewWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := DefaultPolicy(workspace)
+
+	for _, toolName := range []string{"run_command", "command_status", "command_output", "kill_command"} {
+		eval := policy.Evaluate(ToolRequest{
+			ToolName: toolName,
+			Args:     map[string]any{"command": "echo hi", "command_id": "cmd-1"},
+		})
+		if eval.Decision != DecisionRequireApproval || eval.Category != PermExecute {
+			t.Errorf("%s eval = %#v, want PermExecute + RequireApproval", toolName, eval)
+		}
+	}
+
+	for _, badCwd := range []string{"../../etc", "/etc", `C:\Windows`, "../sibling"} {
+		eval := policy.Evaluate(ToolRequest{
+			ToolName: "run_command",
+			Args:     map[string]any{"command": "ls", "cwd": badCwd},
+		})
+		if eval.Decision != DecisionDeny {
+			t.Errorf("run_command cwd=%q eval = %#v, want DecisionDeny", badCwd, eval)
+		}
+	}
+
+	eval := policy.Evaluate(ToolRequest{
+		ToolName: "run_command",
+		Args:     map[string]any{"command": "ls", "cwd": "recon/sub"},
+	})
+	if eval.Decision != DecisionRequireApproval || eval.SanitizedArgs["cwd"] != "recon/sub" {
+		t.Fatalf("valid sandbox cwd was altered or denied: %#v", eval)
+	}
+}

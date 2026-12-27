@@ -15,8 +15,9 @@ import (
 )
 
 type TerminalPrompter struct {
-	in  io.Reader
-	out io.Writer
+	in     io.Reader
+	out    io.Writer
+	reader *bufio.Reader
 }
 
 func NewTerminalPrompter(in io.Reader, out io.Writer) *TerminalPrompter {
@@ -27,15 +28,19 @@ func NewTerminalPrompter(in io.Reader, out io.Writer) *TerminalPrompter {
 		out = os.Stdout
 	}
 	return &TerminalPrompter{
-		in:  in,
-		out: out,
+		in:     in,
+		out:    out,
+		reader: bufio.NewReader(in),
 	}
 }
 
 func (p *TerminalPrompter) PromptApproval(ctx context.Context, req security.ApprovalRequest) (security.ApprovalDecision, error) {
 	p.renderBox(req)
 
-	reader := bufio.NewReader(p.in)
+	if p.reader == nil {
+		p.reader = bufio.NewReader(p.in)
+	}
+	reader := p.reader
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -154,7 +159,7 @@ func describeAction(cat security.PermissionCategory) string {
 }
 
 func extractDisplayTarget(workspace string, args map[string]any) (string, string) {
-	for _, key := range []string{"path", "root", "file", "command"} {
+	for _, key := range []string{"path", "root", "file", "command", "command_id"} {
 		val, ok := args[key]
 		if !ok {
 			continue
@@ -164,7 +169,7 @@ func extractDisplayTarget(workspace string, args map[string]any) (string, string
 			continue
 		}
 
-		if key != "command" && workspace != "" {
+		if key != "command" && key != "command_id" && workspace != "" {
 			if rel, err := filepath.Rel(workspace, strVal); err == nil && !strings.HasPrefix(rel, "..") {
 				return rel, key
 			}

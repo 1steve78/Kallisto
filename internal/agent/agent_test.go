@@ -70,7 +70,7 @@ func newSecurityTestAgent(t *testing.T, prompter security.ApprovalPrompter) (*Ag
 	}
 
 	registry := tools.NewRegistry()
-	for _, name := range []string{"list_files", "read_file", "git_status", "write_file", "run_command", "delete_file"} {
+	for _, name := range []string{"list_files", "read_file", "git_status", "write_file", "run_command", "command_status", "command_output", "kill_command", "delete_file"} {
 		if err := registry.Register(&testTool{name: name}); err != nil {
 			t.Fatal(err)
 		}
@@ -160,26 +160,93 @@ func TestExecuteSingleToolApprovalAllowAndDeny(t *testing.T) {
 	})
 }
 
-func TestExecuteSingleToolShellAndDeleteRemainDenied(t *testing.T) {
+func TestExecuteSingleToolDeleteRemainsDenied(t *testing.T) {
 	prompter := &approvalPrompterStub{decision: security.ApprovalAllow}
 	a, registry, _ := newSecurityTestAgent(t, prompter)
 
-	for _, name := range []string{"run_command", "delete_file"} {
-		tool, _ := registry.Get(name)
-		result := a.executeSingleTool(context.Background(), ollama.ToolCall{
-			ID: name,
-			Function: ollama.FunctionCall{
-				Name:      name,
-				Arguments: json.RawMessage(`{"path":"file.txt"}`),
-			},
-		})
-		if !result.IsError || tool.(*testTool).executed != 0 {
-			t.Fatalf("%s unexpectedly executed: %#v", name, result)
-		}
+	tool, _ := registry.Get("delete_file")
+	result := a.executeSingleTool(context.Background(), ollama.ToolCall{
+		ID: "delete-1",
+		Function: ollama.FunctionCall{
+			Name:      "delete_file",
+			Arguments: json.RawMessage(`{"path":"file.txt"}`),
+		},
+	})
+	if !result.IsError || tool.(*testTool).executed != 0 {
+		t.Fatalf("delete_file unexpectedly executed: %#v", result)
 	}
 	if len(prompter.requests) != 0 {
-		t.Fatal("denied shell/delete operations unexpectedly requested approval")
+		t.Fatal("denied delete_file operation unexpectedly requested approval")
 	}
+}
+
+func TestExecuteSingleToolRunCommandFamilyRequiresApprovalAndEnforcesCwd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args string
+	}{
+		{name: "run_command", args: `{"command":"echo ok","cwd":"sub"}`},
+		{name: "command_status", args: `{"command_id":"cmd-1"}`},
+		{name: "command_output", args: `{"command_id":"cmd-1"}`},
+		{name: "kill_command", args: `{"command_id":"cmd-1"}`},
+	} {
+		t.Run(tc.name+" allow", func(t *testing.T) {
+			prompter := &approvalPrompterStub{decision: security.ApprovalAllow}
+			a, registry, _ := newSecurityTestAgent(t, prompter)
+			tool, _ := registry.Get(tc.name)
+
+			res := a.executeSingleTool(context.Background(), ollama.ToolCall{
+				ID: tc.name + "-allow",
+				Function: ollama.FunctionCall{
+					Name:      tc.name,
+					Arguments: json.RawMessage(tc.args),
+				},
+			})
+			if res.IsError || tool.(*testTool).executed != 1 {
+				t.Fatalf("%s allow failed: %#v", tc.name, res)
+			}
+			if len(prompter.requests) != 1 || prompter.requests[0].RiskLevel != security.RiskHigh || prompter.requests[0].Category != security.PermExecute {
+				t.Fatalf("unexpected approval request for %s: %#v", tc.name, prompter.requests)
+			}
+		})
+
+		t.Run(tc.name+" deny", func(t *testing.T) {
+			prompter := &approvalPrompterStub{decision: security.ApprovalDeny}
+			a, registry, _ := newSecurityTestAgent(t, prompter)
+			tool, _ := registry.Get(tc.name)
+
+			res := a.executeSingleTool(context.Background(), ollama.ToolCall{
+				ID: tc.name + "-deny",
+				Function: ollama.FunctionCall{
+					Name:      tc.name,
+					Arguments: json.RawMessage(tc.args),
+				},
+			})
+			if !res.IsError || tool.(*testTool).executed != 0 {
+				t.Fatalf("%s deny unexpectedly executed: %#v", tc.name, res)
+			}
+		})
+	}
+
+	t.Run("run_command blocks escaping cwd before approval prompt", func(t *testing.T) {
+		prompter := &approvalPrompterStub{decision: security.ApprovalAllow}
+		a, registry, _ := newSecurityTestAgent(t, prompter)
+		tool, _ := registry.Get("run_command")
+
+		res := a.executeSingleTool(context.Background(), ollama.ToolCall{
+			ID: "run-escape",
+			Function: ollama.FunctionCall{
+				Name:      "run_command",
+				Arguments: json.RawMessage(`{"command":"ls","cwd":"../../etc"}`),
+			},
+		})
+		if !res.IsError || tool.(*testTool).executed != 0 {
+			t.Fatalf("run_command with escaping cwd unexpectedly executed: %#v", res)
+		}
+		if len(prompter.requests) != 0 {
+			t.Fatal("run_command with escaping cwd unexpectedly requested approval")
+		}
+	})
 }
 
 func TestExecuteSingleToolRejectsOutsideWorkspacePath(t *testing.T) {

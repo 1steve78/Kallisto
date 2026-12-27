@@ -95,3 +95,51 @@ func TestTerminalPrompterHandlesUTF8BoxAlignment(t *testing.T) {
 		t.Errorf("expected truncated ellipsis for long resource line: %q", output.String())
 	}
 }
+
+func TestTerminalPrompterFormatsExecuteAndCommandIDTargets(t *testing.T) {
+	var output bytes.Buffer
+	prompter := NewTerminalPrompter(strings.NewReader("a\na\n"), &output)
+
+	decision, err := prompter.PromptApproval(context.Background(), security.ApprovalRequest{
+		CallID:    "exec-1",
+		ToolName:  "run_command",
+		Category:  security.PermExecute,
+		RiskLevel: security.RiskHigh,
+		Args: map[string]any{
+			"command": "uname -a",
+			"cwd":     "sub",
+			"timeout": 10,
+		},
+	})
+	if err != nil || decision != security.ApprovalAllow {
+		t.Fatalf("PromptApproval(run_command) = (%q, %v)", decision, err)
+	}
+
+	decision, err = prompter.PromptApproval(context.Background(), security.ApprovalRequest{
+		CallID:    "kill-1",
+		ToolName:  "kill_command",
+		Category:  security.PermExecute,
+		RiskLevel: security.RiskHigh,
+		Args: map[string]any{
+			"command_id": "cmd-9",
+		},
+	})
+	if err != nil || decision != security.ApprovalAllow {
+		t.Fatalf("PromptApproval(kill_command) = (%q, %v)", decision, err)
+	}
+
+	rendered := output.String()
+	for _, want := range []string{
+		"Action:    Execute Command (Risk: HIGH)",
+		"Resource:  uname -a",
+		"Arg [cwd]: \"sub\"",
+		"Resource:  cmd-9",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("approval output missing %q:\n%s", want, rendered)
+		}
+	}
+	if strings.Contains(rendered, "Arg [command_id]:") {
+		t.Errorf("command_id duplicated in extra args:\n%s", rendered)
+	}
+}
