@@ -132,7 +132,7 @@ func TestClient_Chat(t *testing.T) {
 			defer cancel()
 
 			messages := []Message{
-				{Role: RoleSystem, Content: "You are MCP Hub."},
+				{Role: RoleSystem, Content: "You are Kallisto."},
 				{Role: RoleUser, Content: "Hello"},
 			}
 

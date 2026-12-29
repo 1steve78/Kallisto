@@ -168,3 +168,62 @@ func TestRecordStubReplayLiveReplayAndDiff(t *testing.T) {
 		t.Fatalf("unexpected diff output:\n%s", diffText)
 	}
 }
+
+func TestFullAccessSessionReplaysDeterministically(t *testing.T) {
+	wsDir := t.TempDir()
+	ws, err := security.NewWorkspace(wsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg := tools.NewRegistry()
+	if err := reg.Register(&echoExecTool{name: "run_command", output: "ok"}); err != nil {
+		t.Fatal(err)
+	}
+
+	traceDir := filepath.Join(t.TempDir(), "replays", "engagement-fa")
+	recorder := NewRecorder(RecorderOptions{
+		Engagement: "fa",
+		Source:     "chat",
+		Model:      "test-model",
+		Workspace:  wsDir,
+		Dir:        traceDir,
+	})
+
+	provider := &stubProvider{
+		turns: []ollama.Message{
+			{
+				Role: ollama.RoleAssistant,
+				ToolCalls: []ollama.ToolCall{
+					{ID: "c1", Function: ollama.FunctionCall{Name: "run_command", Arguments: json.RawMessage(`{"command":"id"}`)}},
+					{ID: "c2", Function: ollama.FunctionCall{Name: "run_command", Arguments: json.RawMessage(`{"command":"ip addr"}`)}},
+				},
+			},
+			{Role: ollama.RoleAssistant, Content: "Done."},
+		},
+	}
+
+	ag := agent.New(provider, reg, "system", agent.Hooks{}, agent.SecurityConfig{
+		Policy:     security.DefaultPolicy(ws),
+		Approvals:  security.NewApprovalManagerWithMode(&fakePrompter{decisions: []security.ApprovalDecision{security.ApprovalAllow}}, security.ApprovalModeFullAccess),
+		Engagement: "fa",
+		Model:      "test-model",
+		Recorder:   recorder,
+	})
+
+	if _, err := ag.Run(context.Background(), "Run checks"); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	loaded, err := LoadTrace(recorder.OutputPath())
+	if err != nil {
+		t.Fatalf("LoadTrace() error = %v", err)
+	}
+	report, err := Replay(context.Background(), loaded, ReplayOptions{Mode: ModeStub})
+	if err != nil {
+		t.Fatalf("Replay(stub) error = %v", err)
+	}
+	if !report.Passed || !report.Diff.Identical {
+		t.Fatalf("expected identical full-access stub replay, got diff:\n%s", FormatDiff(report.Diff))
+	}
+}

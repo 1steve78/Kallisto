@@ -1,0 +1,17 @@
+# Opt-in HTB overlay. Use only for an authorized HTB VPN profile.
+
+
+# The normal Compose file remains isolated from TUN and NET_ADMIN.
+services:
+  sandbox:
+    build:
+      args:
+        INSTALL_HTB_VPN: "true"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - "./secrets:/vpn:ro"
+    environment:
+      HTB_OVPN_CONFIG: /vpn/${HTB_OVPN_FILE:-htb.ovpn}

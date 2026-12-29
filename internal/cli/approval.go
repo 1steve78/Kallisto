@@ -47,7 +47,11 @@ func (p *TerminalPrompter) PromptApproval(ctx context.Context, req security.Appr
 			fmt.Fprintln(p.out, "\nApproval interrupted. Denying operation.")
 			return security.ApprovalDeny, err
 		}
-		fmt.Fprint(p.out, "Your choice [A/D]:")
+		if req.FullAccessPrompt {
+			fmt.Fprint(p.out, "Your choice [A/D]:")
+		} else {
+			fmt.Fprint(p.out, "Your choice [A/F/D]:")
+		}
 
 		line, err := p.readLineWithContext(ctx, reader)
 		if err != nil {
@@ -62,13 +66,24 @@ func (p *TerminalPrompter) PromptApproval(ctx context.Context, req security.Appr
 		choice := strings.ToUpper(strings.TrimSpace(line))
 		switch choice {
 		case "A", "ALLOW":
+			if req.FullAccessPrompt {
+				fmt.Fprintln(p.out, "->Allowed (full access enabled for this session)")
+				return security.ApprovalAllowSession, nil
+			}
 			fmt.Fprintln(p.out, "->Allowed once")
 			return security.ApprovalAllow, nil
+		case "F", "FULL", "FULL_ACCESS", "FULLACCESS", "S", "SESSION":
+			fmt.Fprintln(p.out, "->Allowed (full access enabled for this session)")
+			return security.ApprovalAllowSession, nil
 		case "D", "DENY":
 			fmt.Fprintln(p.out, "->Denied")
 			return security.ApprovalDeny, nil
 		default:
-			fmt.Fprintf(p.out, "Invalid input %q. Enter 'A' to allow once or 'D' to deny.\n", strings.TrimSpace(line))
+			if req.FullAccessPrompt {
+				fmt.Fprintf(p.out, "Invalid input %q. Enter 'A' to allow & enable full access, or 'D' to deny.\n", strings.TrimSpace(line))
+			} else {
+				fmt.Fprintf(p.out, "Invalid input %q. Enter 'A' to allow once, 'F' for session full access, or 'D' to deny.\n", strings.TrimSpace(line))
+			}
 		}
 	}
 }
@@ -137,9 +152,16 @@ func (p *TerminalPrompter) renderBox(req security.ApprovalRequest) {
 	}
 
 	printRow("")
-	printRow("Do you approve this operation?")
-	printRow("")
-	printRow("[A] Allow once   [D] Deny")
+	if req.FullAccessPrompt {
+		printRow("Mode:      Full access (ask once for session)")
+		printRow("Approve this & grant session full access?")
+		printRow("")
+		printRow("[A] Allow & full access   [D] Deny")
+	} else {
+		printRow("Do you approve this operation?")
+		printRow("")
+		printRow("[A] Allow once   [F] Full access   [D] Deny")
+	}
 	fmt.Fprintf(p.out, "└%s┘\n", border)
 }
 

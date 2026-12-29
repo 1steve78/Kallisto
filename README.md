@@ -1,14 +1,22 @@
-# MCP Hub
+<p align="center">
+  <img src="docs/assets/kallisto-logo.svg" alt="Kallisto Logo" width="220" />
+</p>
 
-**A lightweight, Go-native MCP gateway and local AI agent hub paired with a pinned Rust execution worker in a hardened Kali sandbox.**
+<h1 align="center">Kallisto</h1>
 
-Designed around **fail-closed security**, **single-pipeline governance** (`chat` and `mcp serve` share the exact same policy, HITL approval, and audit engine), and **deterministic execution replay** — without Python/LangGraph dependency trees, databases, or orchestration sprawl.
+<p align="center">
+  <strong>A lightweight, Go-native MCP gateway and local AI agent hub paired with a pinned Rust execution worker in a hardened Kali sandbox.</strong>
+</p>
+
+<p align="center">
+  Designed around <strong>fail-closed security</strong>, <strong>single-pipeline governance</strong> (<code>chat</code> and <code>mcp serve</code> share the exact same policy, HITL approval, and audit engine), and <strong>deterministic execution replay</strong> — without Python/LangGraph dependency trees, databases, or orchestration sprawl.
+</p>
 
 ---
 
 ## Lightweight Go-Native Hub vs. Heavyweight Multi-Language Stacks
 
-| Dimension | **MCP Hub (This Project)** | **Heavyweight Multi-Language Orchestrators** *(e.g. LangGraph / Python stacks)* |
+| Dimension | **Kallisto (This Project)** | **Heavyweight Multi-Language Orchestrators** *(e.g. LangGraph / Python stacks)* |
 | :--- | :--- | :--- |
 | **Languages & Runtime** | **Go** (CLI, MCP client/server, policy, replay engine — `13.2 MiB` binary) + **Rust** (pinned static musl sandbox daemon — `2.4 MiB`) | Python + Node/TypeScript + JVM/C++ bindings, virtualenvs, and heavy pip/npm dependency trees |
 | **Containers Required** | **1** minimal hardened Kali sandbox container (`~78.3 MiB`) + Ollama *(host or 1 Compose service)* | Multiple containers: orchestrator API, Postgres/Redis/Neo4j state stores, vector DB, worker sidecars |
@@ -23,11 +31,11 @@ Designed around **fail-closed security**, **single-pipeline governance** (`chat`
 ## Architecture Overview
 
 ```text
-  External MCP Client (Claude Code, Codex, mcp-hub client)
+  External MCP Client (Claude Code, Codex, Kallisto)
          │  MCP stdio (SEP-2322 Elicitation for approvals)
          ▼
 ┌──────────────────────────────────────────────────────────────────────┐
-│                   mcp-hub (Go CLI / MCP Gateway)                     │
+│                   Kallisto (Go CLI / MCP Gateway)                    │
 │                                                                      │
 │   Native chat REPL ──┐                                               │
 │   mcp serve (stdio) ─┼─► Central ToolRunner (Zero Bypass)            │
@@ -61,7 +69,7 @@ Designed around **fail-closed security**, **single-pipeline governance** (`chat`
 
 ## Deterministic Replay & Structural Diffing Demo
 
-Unlike non-deterministic graph orchestrators, every `mcp-hub` run records:
+Unlike non-deterministic graph orchestrators, every **Kallisto** run records:
 1. Exact ordered **model responses** (`model_response`: message content + tool calls)
 2. Exact **policy evaluations**, **approval decisions** (`user_approved` / `user_denied` / `auto_allowed` / `policy_blocked`), and **tool execution results** (`tool_execution`)
 
@@ -106,12 +114,37 @@ Check environment health (config validation, per-engagement host mount, and sand
 # Native chat REPL scoped to engagement "alpha"
 .\mcp-hub.exe chat --engagement alpha
 
+# Ask once for permission, then run subsequent permitted commands without prompting
+.\mcp-hub.exe chat --engagement alpha --full-access
+
 # Expose all tools (read tools + sandbox run_command + interactive execute_tmux) as an MCP stdio server
 .\mcp-hub.exe mcp serve --engagement alpha
+
+# Same MCP stdio server with ask-once full access mode
+.\mcp-hub.exe mcp serve --engagement alpha --full-access
 ```
+
+In both `chat` (via `[F] Full access` or `/full-access on`) and `mcp serve` (via `"full_access"` elicitation or `--full-access`), granting permission once lets the agent run remaining policy-permitted commands in that session without re-prompting, while workspace/sandbox `cwd` boundaries and `Policy` denials remain strictly enforced.
 
 ### 3. Interactive `tmux` Sessions (`execute_tmux`)
 For stateful shells or interactive REPLs (`msfconsole`, `python3`, etc.), `execute_tmux` maintains named tmux sessions isolated per engagement (`mcphub_<workspace_hash>_<session>`) using nonced bash `PS1` markers (`__MH_<nonce>_PS1:<seq>:<ec>__`) for shell exit-code detection and prompt-aware output delta tracking with 64 KiB caps.
+
+### Optional HTB VPN Sandbox (Linux & Windows Docker Desktop WSL2)
+The HTB overlay runs OpenVPN inside the sandbox container so `run_command`, `execute_tmux`, and MCP clients can reach HTB target IPs directly through `tun0`. It adds `NET_ADMIN` and `/dev/net/tun` only to the `sandbox` service; the regular sandbox configuration stays unchanged.
+
+> **Important:** Do **not** connect OpenVPN only on your Windows host and expect the sandbox container (or MCP tools) to reach HTB target IPs — Docker's `sandbox-net` bridge isolates the container from host VPN adapters, and connecting the same `.ovpn` pack on both the Windows host and the container will conflict on HTB's single-session tunnel. Disconnect any host OpenVPN session using the same profile and start Docker with `compose.htb.yaml` so OpenVPN runs inside the Kali container itself (supported on Linux Docker hosts and Windows Docker Desktop with the WSL2 backend).
+
+1. Put the HTB VPN connection pack files in the ignored local `./secrets/` directory, preserving any certificate/key files referenced by the `.ovpn` profile, and name the profile `htb.ovpn` (or set `HTB_OVPN_FILE=<name>.ovpn`).
+2. Build and start the VPN-enabled sandbox:
+   ```bash
+   mkdir -p secrets
+   docker compose -f compose.yaml -f compose.htb.yaml up -d --build sandbox
+   ```
+   The `secrets/` directory is mounted read-only at `/vpn`. If the HTB profile requires a username/password file, put it in `./secrets/` and update `auth-user-pass` to `/vpn/<filename>` (or a relative filename in `./secrets/`).
+3. Confirm `docker compose logs sandbox` reports `HTB VPN is up on tun0`, then run `.\mcp-hub.exe doctor` (which checks `/healthz` and `htb_vpn` tunnel status) and verify with an approved command such as `ip -4 addr show tun0` or `ip route`.
+4. Use `run_command` for bounded commands and `execute_tmux` or background commands with `command_status` for longer sessions. `nmap`, `curl`, and `nc` are included. Build with `INSTALL_RECON_APT=true` for optional `ffuf`, `gobuster`, `nikto`, `sqlmap`, and `whatweb`.
+
+Keep target activity within the HTB machine and network scope granted by HTB. This overlay provides VPN connectivity; the current command tool does not enforce CIDR restrictions on arbitrary shell commands, and it does not configure HTB API control. Do not use `network_mode: host` on Windows Docker Desktop as a substitute for this isolated tunnel.
 
 ---
 

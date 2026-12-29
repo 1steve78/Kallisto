@@ -39,9 +39,19 @@ type doctorReport struct {
 	Checks []doctorCheck `json:"checks"`
 }
 
+type workerVPNPayload struct {
+	Configured bool     `json:"configured"`
+	Connected  bool     `json:"connected"`
+	Interface  string   `json:"interface,omitempty"`
+	IP         string   `json:"ip,omitempty"`
+	Routes     []string `json:"routes,omitempty"`
+	Error      string   `json:"error,omitempty"`
+}
+
 type workerHealthPayload struct {
-	Status    string `json:"status"`
-	Workspace string `json:"workspace"`
+	Status    string            `json:"status"`
+	Workspace string            `json:"workspace"`
+	VPN       *workerVPNPayload `json:"vpn,omitempty"`
 }
 
 func runDoctor(cfg *config.Config, args []string) (string, error) {
@@ -69,10 +79,14 @@ func runDoctor(cfg *config.Config, args []string) (string, error) {
 		return "", fmt.Errorf("determine working directory: %w", err)
 	}
 
+	healthCheck, healthPayload := checkWorkerHealthz(cfg.Sandbox.WorkerURL, *timeoutFlag)
 	checks := []doctorCheck{
 		checkDoctorConfig(cfg),
 		checkWorkspaceMount(cfg, cwd),
-		checkWorkerHealthz(cfg.Sandbox.WorkerURL, *timeoutFlag),
+		healthCheck,
+	}
+	if vpnCheck, include := checkHTBVPN(cwd, healthCheck, healthPayload); include {
+		checks = append(checks, vpnCheck)
 	}
 
 	passed := 0
@@ -173,7 +187,7 @@ func checkWorkspaceMount(cfg *config.Config, baseDir string) doctorCheck {
 	}
 }
 
-func checkWorkerHealthz(workerURL string, timeout time.Duration) doctorCheck {
+func checkWorkerHealthz(workerURL string, timeout time.Duration) (doctorCheck, *workerHealthPayload) {
 	healthURL := strings.TrimRight(strings.TrimSpace(workerURL), "/") + "/healthz"
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -185,7 +199,7 @@ func checkWorkerHealthz(workerURL string, timeout time.Duration) doctorCheck {
 			Status: doctorStatusFail,
 			Detail: fmt.Sprintf("invalid worker /healthz request: %v", err),
 			URL:    healthURL,
-		}
+		}, nil
 	}
 
 	started := time.Now()
@@ -199,7 +213,7 @@ func checkWorkerHealthz(workerURL string, timeout time.Duration) doctorCheck {
 			Detail:     fmt.Sprintf("probe failed: %v", err),
 			URL:        healthURL,
 			DurationMS: elapsedMS,
-		}
+		}, nil
 	}
 	defer resp.Body.Close()
 
@@ -211,28 +225,39 @@ func checkWorkerHealthz(workerURL string, timeout time.Duration) doctorCheck {
 			Detail:     fmt.Sprintf("failed to read /healthz response: %v", err),
 			URL:        healthURL,
 			DurationMS: elapsedMS,
-		}
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return doctorCheck{
-			Name:       "worker_healthz",
-			Status:     doctorStatusFail,
-			Detail:     fmt.Sprintf("HTTP %d from %s: %s", resp.StatusCode, healthURL, strings.TrimSpace(string(body))),
-			URL:        healthURL,
-			DurationMS: elapsedMS,
-		}
+		}, nil
 	}
 
 	var payload workerHealthPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
+	parseErr := json.Unmarshal(body, &payload)
+
+	if resp.StatusCode != http.StatusOK {
+		detail := fmt.Sprintf("HTTP %d from %s: %s", resp.StatusCode, healthURL, strings.TrimSpace(string(body)))
+		if parseErr == nil && payload.VPN != nil && payload.VPN.Configured && !payload.VPN.Connected && payload.VPN.Error != "" {
+			detail = fmt.Sprintf("HTTP %d from %s (vpn: %s)", resp.StatusCode, healthURL, payload.VPN.Error)
+		}
+		var parsedPtr *workerHealthPayload
+		if parseErr == nil {
+			parsedPtr = &payload
+		}
+		return doctorCheck{
+			Name:            "worker_healthz",
+			Status:          doctorStatusFail,
+			Detail:          detail,
+			URL:             healthURL,
+			WorkerWorkspace: payload.Workspace,
+			DurationMS:      elapsedMS,
+		}, parsedPtr
+	}
+
+	if parseErr != nil {
 		return doctorCheck{
 			Name:       "worker_healthz",
 			Status:     doctorStatusFail,
-			Detail:     fmt.Sprintf("invalid JSON from /healthz: %v", err),
+			Detail:     fmt.Sprintf("invalid JSON from /healthz: %v", parseErr),
 			URL:        healthURL,
 			DurationMS: elapsedMS,
-		}
+		}, nil
 	}
 	if payload.Status != "ok" || strings.TrimSpace(payload.Workspace) == "" {
 		return doctorCheck{
@@ -242,7 +267,7 @@ func checkWorkerHealthz(workerURL string, timeout time.Duration) doctorCheck {
 			URL:             healthURL,
 			WorkerWorkspace: payload.Workspace,
 			DurationMS:      elapsedMS,
-		}
+		}, &payload
 	}
 
 	return doctorCheck{
@@ -252,12 +277,63 @@ func checkWorkerHealthz(workerURL string, timeout time.Duration) doctorCheck {
 		URL:             healthURL,
 		WorkerWorkspace: payload.Workspace,
 		DurationMS:      elapsedMS,
+	}, &payload
+}
+
+func checkHTBVPN(baseDir string, workerCheck doctorCheck, payload *workerHealthPayload) (doctorCheck, bool) {
+	ovpnFiles, _ := filepath.Glob(filepath.Join(baseDir, "secrets", "*.ovpn"))
+	hasLocalProfile := len(ovpnFiles) > 0
+	hasRemoteVPN := payload != nil && payload.VPN != nil
+
+	if !hasLocalProfile && !hasRemoteVPN {
+		return doctorCheck{}, false
 	}
+
+	if hasRemoteVPN && payload.VPN.Configured {
+		if payload.VPN.Connected {
+			detail := fmt.Sprintf("connected on %s (%s)", payload.VPN.Interface, payload.VPN.IP)
+			if len(payload.VPN.Routes) > 0 {
+				detail += fmt.Sprintf(", routes=%s", strings.Join(payload.VPN.Routes, ", "))
+			}
+			return doctorCheck{
+				Name:   "htb_vpn",
+				Status: doctorStatusPass,
+				Detail: detail,
+			}, true
+		}
+		errMsg := strings.TrimSpace(payload.VPN.Error)
+		if errMsg == "" {
+			errMsg = "tunnel interface is not active"
+		}
+		return doctorCheck{
+			Name:   "htb_vpn",
+			Status: doctorStatusFail,
+			Detail: fmt.Sprintf("OpenVPN configured inside sandbox, but tunnel is down: %s", errMsg),
+		}, true
+	}
+
+	if hasLocalProfile && workerCheck.Status == doctorStatusPass {
+		return doctorCheck{
+			Name:   "htb_vpn",
+			Status: doctorStatusFail,
+			Detail: "OpenVPN profile found in ./secrets/, but sandbox is running without compose.htb.yaml (no container VPN tunnel); start with: docker compose -f compose.yaml -f compose.htb.yaml up -d --build sandbox (and disconnect host OpenVPN if using the same profile)",
+		}, true
+	}
+
+	if hasLocalProfile && payload == nil {
+		return doctorCheck{
+			Name:   "htb_vpn",
+			Status: doctorStatusFail,
+			Detail: "OpenVPN profile found in ./secrets/, but sandbox worker /healthz is unreachable; ensure Docker is running with: docker compose -f compose.yaml -f compose.htb.yaml up -d --build sandbox",
+		}, true
+	}
+
+	return doctorCheck{}, false
 }
 
 func formatDoctorReport(report doctorReport) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "MCP Hub Doctor (%d/%d passed):", report.Passed, report.Total)
+	fmt.Fprintf(&b, "Kallisto Doctor (%d/%d passed):", report.Passed, report.Total)
 	for _, c := range report.Checks {
 		label := "PASS"
 		if c.Status != doctorStatusPass {

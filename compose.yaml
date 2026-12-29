@@ -17,6 +17,7 @@ services:
         INSTALL_RECON_APT: ${INSTALL_RECON_APT:-false}
         INSTALL_PD_TOOLS: ${INSTALL_PD_TOOLS:-false}
         INSTALL_EXPLOITDB: ${INSTALL_EXPLOITDB:-false}
+        INSTALL_HTB_VPN: ${INSTALL_HTB_VPN:-false}
         INSTALL_BROWSER: ${INSTALL_BROWSER:-false}
         WORKER_SHA256: ${WORKER_SHA256:-}
     init: true

@@ -230,6 +230,12 @@ func newReplayPrompter(trace *Trace) *replayPrompter {
 				rawArgs:  argsMap,
 				decision: security.ApprovalAllow,
 			})
+		case logging.ApprovalSessionGranted:
+			items = append(items, recordedApproval{
+				toolName: ev.ToolName,
+				rawArgs:  argsMap,
+				decision: security.ApprovalAllowSession,
+			})
 		case logging.ApprovalUserDenied:
 			items = append(items, recordedApproval{
 				toolName: ev.ToolName,
@@ -243,6 +249,8 @@ func newReplayPrompter(trace *Trace) *replayPrompter {
 				decision: security.ApprovalDeny,
 				err:      security.ErrNoApprovalPrompt,
 			})
+		case logging.ApprovalFullAccessAuto:
+			// Subsequent operations authorized by session full access do not re-prompt.
 		}
 	}
 	return &replayPrompter{items: items}

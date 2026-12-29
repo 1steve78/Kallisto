@@ -184,3 +184,113 @@ func TestServerExposesRegistryAndRoutesThroughPolicyApprovalAndAudit(t *testing.
 		t.Fatalf("expected 4 audit records, got %d:\n%s", len(auditLines), auditBuf.String())
 	}
 }
+
+func TestServerElicitationFullAccessRunsSubsequentToolsWithoutPrompt(t *testing.T) {
+	dir := t.TempDir()
+	var workerCommands []string
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req tools.SandboxExecuteRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		workerCommands = append(workerCommands, req.Command)
+		exit0 := 0
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tools.SandboxCommandResult{
+			CommandID: "cmd-1",
+			Status:    "completed",
+			Stdout:    "ok:" + req.Command,
+			ExitCode:  &exit0,
+		})
+	}))
+	defer worker.Close()
+
+	ws, err := security.NewWorkspace(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.NewRegistry()
+	sbClient, err := tools.NewSandboxClient(worker.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range tools.NewSandboxTools(sbClient) {
+		if err := registry.Register(tl); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var auditBuf bytes.Buffer
+	approvals := security.NewApprovalManager(NewMCPApprovalPrompter(nil))
+	runner := agent.NewToolRunner(registry, agent.SecurityConfig{
+		Policy:    security.DefaultPolicy(ws),
+		Approvals: approvals,
+		Audit:     logging.NewAuditLogger(&auditBuf),
+	})
+
+	server, err := NewServer("mcp-hub-test", "0.1.0", registry, runner)
+	if err != nil {
+		t.Fatalf("NewServer() error = %v", err)
+	}
+
+	serverTransport, clientTransport := sdkmcp.NewInMemoryTransports()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = server.Run(ctx, serverTransport)
+	}()
+
+	clientPrompter := &stubPrompter{
+		decisions: []security.ApprovalDecision{security.ApprovalAllowSession},
+	}
+	client := NewClient(ServerConfig{Name: "self", Enabled: true, Prompter: clientPrompter})
+	session, err := client.client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	// First call prompts and grants full_access for session.
+	res1, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "run_command",
+		Arguments: map[string]any{"command": "id"},
+	})
+	if err != nil || res1.IsError {
+		t.Fatalf("call 1 failed: res=%#v err=%v", res1, err)
+	}
+
+	// Second call runs without prompting again.
+	res2, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "run_command",
+		Arguments: map[string]any{"command": "whoami"},
+	})
+	if err != nil || res2.IsError {
+		t.Fatalf("call 2 failed: res=%#v err=%v", res2, err)
+	}
+
+	if len(clientPrompter.requests) != 1 {
+		t.Fatalf("expected 1 elicitation prompt, got %d", len(clientPrompter.requests))
+	}
+	if len(workerCommands) != 2 {
+		t.Fatalf("expected 2 worker commands, got %#v", workerCommands)
+	}
+
+	auditLines := strings.Split(strings.TrimSpace(auditBuf.String()), "\n")
+	if len(auditLines) != 2 {
+		t.Fatalf("expected 2 audit lines, got %d", len(auditLines))
+	}
+	if !strings.Contains(auditLines[0], `"approval":"session_granted"`) || !strings.Contains(auditLines[1], `"approval":"full_access_auto"`) {
+		t.Fatalf("unexpected audit lines:\n%s", auditBuf.String())
+	}
+
+	// Tampered MRTR RequestState retry must still be rejected even after session full access is granted.
+	tamperedRes, err := session.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:         "run_command",
+		Arguments:    map[string]any{"command": "id"},
+		RequestState: "forged-token",
+	})
+	if err != nil || !tamperedRes.IsError || !strings.Contains(tamperedRes.Content[0].(*sdkmcp.TextContent).Text, security.ErrApprovalMismatch.Error()) {
+		t.Fatalf("expected ErrApprovalMismatch for tampered RequestState, got res=%#v err=%v", tamperedRes, err)
+	}
+}

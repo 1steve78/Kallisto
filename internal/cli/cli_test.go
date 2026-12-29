@@ -86,7 +86,7 @@ func TestProcessHelpDoesNotRequireConfigFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("process(%v) returned error: %v", args, err)
 		}
-		if !strings.Contains(out, "MCP Hub - Local AI Developer Assistant") || !strings.Contains(out, "servers") {
+		if !strings.Contains(out, "Kallisto - Local AI Developer Assistant") || !strings.Contains(out, "servers") {
 			t.Fatalf("unexpected help output for %v: %q", args, out)
 		}
 	}
@@ -97,7 +97,7 @@ func TestProcessVersionAndServersWithLocalOverrideAndExplicitConfig(t *testing.T
 	t.Chdir(dir)
 
 	baseConfig := `app:
-  name: "mcp-hub"
+  name: "kallisto"
   version: "0.1.0-test"
 ollama:
   base_url: "http://localhost:11434"
@@ -140,8 +140,8 @@ mcp_servers: []
 	if err != nil {
 		t.Fatalf("version error = %v", err)
 	}
-	if out != "mcp-hub v0.2.0-local" {
-		t.Errorf("version output = %q, want config.local.yaml override", out)
+	if out != "kallisto v0.2.0-local" {
+		t.Errorf("version output = %q, want config.local.yaml override (kallisto v0.2.0-local)", out)
 	}
 
 	out, err = process([]string{"--config", altPath, "version"})

@@ -124,3 +124,92 @@ func TestPolicyGatesRunCommandFamilyAndRejectsEscapingCwd(t *testing.T) {
 		t.Fatalf("valid sandbox cwd was altered or denied: %#v", eval)
 	}
 }
+
+type queuedPrompter struct {
+	decisions []ApprovalDecision
+	requests  []ApprovalRequest
+	idx       int
+}
+
+func (p *queuedPrompter) PromptApproval(_ context.Context, req ApprovalRequest) (ApprovalDecision, error) {
+	p.requests = append(p.requests, req)
+	i := p.idx
+	p.idx++
+	if i < len(p.decisions) {
+		return p.decisions[i], nil
+	}
+	return ApprovalDeny, nil
+}
+
+func TestApprovalManagerSessionFullAccessAsksOnceAndPreservesPolicyDenials(t *testing.T) {
+	workspace, err := NewWorkspace(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := DefaultPolicy(workspace)
+
+	t.Run("interactive ApprovalAllowSession grants full access for subsequent permitted calls", func(t *testing.T) {
+		prompter := &queuedPrompter{decisions: []ApprovalDecision{ApprovalAllowSession}}
+		manager := NewApprovalManager(prompter)
+
+		req1 := ToolRequest{ToolName: "run_command", Args: map[string]any{"command": "id"}}
+		outcome, err := manager.AuthorizeDetailed(context.Background(), "c1", req1, policy.Evaluate(req1), workspace.Root())
+		if err != nil || outcome != ApprovalOutcomeSessionGranted {
+			t.Fatalf("call 1 = (%q, %v), want (%q, nil)", outcome, err, ApprovalOutcomeSessionGranted)
+		}
+		if !manager.IsFullAccessGranted() || len(prompter.requests) != 1 || prompter.requests[0].FullAccessPrompt {
+			t.Fatalf("unexpected prompter state after call 1: granted=%v reqs=%#v", manager.IsFullAccessGranted(), prompter.requests)
+		}
+
+		// Subsequent permitted command runs without calling prompter again.
+		req2 := ToolRequest{ToolName: "run_command", Args: map[string]any{"command": "uname -a"}}
+		outcome, err = manager.AuthorizeDetailed(context.Background(), "c2", req2, policy.Evaluate(req2), workspace.Root())
+		if err != nil || outcome != ApprovalOutcomeFullAccessAuto {
+			t.Fatalf("call 2 = (%q, %v), want (%q, nil)", outcome, err, ApprovalOutcomeFullAccessAuto)
+		}
+		if len(prompter.requests) != 1 {
+			t.Fatalf("prompter was called %d times, want 1", len(prompter.requests))
+		}
+
+		// Policy denials (delete_file and escaping cwd) stay strictly blocked.
+		delReq := ToolRequest{ToolName: "delete_file", Args: map[string]any{"path": "a.txt"}}
+		if outcome, err := manager.AuthorizeDetailed(context.Background(), "c3", delReq, policy.Evaluate(delReq), workspace.Root()); err == nil || outcome != ApprovalOutcomePolicyBlocked {
+			t.Fatalf("delete_file = (%q, %v), want PolicyBlocked", outcome, err)
+		}
+		escReq := ToolRequest{ToolName: "run_command", Args: map[string]any{"command": "ls", "cwd": "../../etc"}}
+		if outcome, err := manager.AuthorizeDetailed(context.Background(), "c4", escReq, policy.Evaluate(escReq), workspace.Root()); err == nil || outcome != ApprovalOutcomePolicyBlocked {
+			t.Fatalf("escaping cwd = (%q, %v), want PolicyBlocked", outcome, err)
+		}
+	})
+
+	t.Run("ApprovalModeFullAccess asks once even when user returns ApprovalAllow, and deny keeps full access disabled", func(t *testing.T) {
+		prompter := &queuedPrompter{decisions: []ApprovalDecision{ApprovalDeny, ApprovalAllow}}
+		manager := NewApprovalManagerWithMode(prompter, ApprovalModeFullAccess)
+
+		req1 := ToolRequest{ToolName: "run_command", Args: map[string]any{"command": "whoami"}}
+		if _, err := manager.AuthorizeDetailed(context.Background(), "c1", req1, policy.Evaluate(req1), workspace.Root()); !errors.Is(err, ErrApprovalDenied) {
+			t.Fatalf("denied call 1 error = %v, want ErrApprovalDenied", err)
+		}
+		if manager.IsFullAccessGranted() {
+			t.Fatal("denied call unexpectedly granted session full access")
+		}
+
+		req2 := ToolRequest{ToolName: "run_command", Args: map[string]any{"command": "id"}}
+		outcome, err := manager.AuthorizeDetailed(context.Background(), "c2", req2, policy.Evaluate(req2), workspace.Root())
+		if err != nil || outcome != ApprovalOutcomeSessionGranted {
+			t.Fatalf("call 2 = (%q, %v), want (%q, nil)", outcome, err, ApprovalOutcomeSessionGranted)
+		}
+		if len(prompter.requests) != 2 || !prompter.requests[1].FullAccessPrompt {
+			t.Fatalf("expected FullAccessPrompt=true on ask-once prompts, got %#v", prompter.requests)
+		}
+
+		req3 := ToolRequest{ToolName: "command_status", Args: map[string]any{"command_id": "cmd-1"}}
+		outcome, err = manager.AuthorizeDetailed(context.Background(), "c3", req3, policy.Evaluate(req3), workspace.Root())
+		if err != nil || outcome != ApprovalOutcomeFullAccessAuto {
+			t.Fatalf("call 3 = (%q, %v), want (%q, nil)", outcome, err, ApprovalOutcomeFullAccessAuto)
+		}
+		if len(prompter.requests) != 2 {
+			t.Fatalf("prompter was called %d times, want 2", len(prompter.requests))
+		}
+	})
+}

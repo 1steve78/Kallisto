@@ -24,7 +24,7 @@ import (
 	"github.com/1steve78/mcp-hub/internal/tools"
 )
 
-const systemPrompt = `You are MCP Hub, a helpful local-first coding assistant.
+const systemPrompt = `You are Kallisto, a helpful local-first coding assistant.
 
 For repository questions, follow these rules:
 - For a repository overview, use list_files on the root and relevant subdirectories; do not describe the whole repository from a root-only listing.
@@ -40,6 +40,10 @@ Command execution tools (run_command, command_status, command_output, kill_comma
 const mcpStartupTimeout = 30 * time.Second
 
 func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig, args []string) (output string, runErr error) {
+	return runChatWithSecurity(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg, config.SecurityConfig{}, args)
+}
+
+func runChatWithSecurity(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig, securityCfg config.SecurityConfig, args []string) (output string, runErr error) {
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	modelFlag := fs.String("model", ollamaCfg.DefaultModel, "ollama model to use")
 	fs.StringVar(modelFlag, "m", ollamaCfg.DefaultModel, "Ollama model to use (shorthand)")
@@ -47,6 +51,7 @@ func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []
 	fs.StringVar(engagementFlag, "e", sandboxCfg.EngagementID, "engagement ID (shorthand)")
 	auditFileFlag := fs.String("audit-file", loggingCfg.AuditFile, "audit JSONL output file path")
 	replayOutFlag := fs.String("replay-out", "", "optional deterministic replay trace JSON output path")
+	fullAccessFlag := fs.Bool("full-access", securityCfg.FullAccess, "ask once for permission, then auto-approve subsequent permitted operations in this session")
 
 	if err := fs.Parse(args); err != nil {
 		return "", err
@@ -59,6 +64,7 @@ func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []
 		sandboxCfg.EngagementID = eng
 	}
 	loggingCfg.AuditFile = strings.TrimSpace(*auditFileFlag)
+	securityCfg.FullAccess = *fullAccessFlag
 
 	model := strings.TrimSpace(*modelFlag)
 	if model == "" {
@@ -85,7 +91,7 @@ func runChat(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []
 	timeout := time.Duration(ollamaCfg.TimeoutSeconds) * time.Second
 	ollamaCfg.DefaultModel = model
 	client = ollama.NewClient(ollamaCfg)
-	executor, mcpManager, cleanup, err := newAgentWithReplay(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg, os.Stdin, os.Stdout, strings.TrimSpace(*replayOutFlag))
+	executor, mcpManager, cleanup, err := newAgentWithOptions(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg, securityCfg, os.Stdin, os.Stdout, strings.TrimSpace(*replayOutFlag))
 	if err != nil {
 		return "", err
 	}
@@ -134,6 +140,10 @@ func newAgentWithIO(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpSer
 }
 
 func newAgentWithReplay(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig, in io.Reader, out io.Writer, replayOut string) (*agent.Agent, *mcphub.Manager, func() error, error) {
+	return newAgentWithOptions(client, ollamaCfg, mcpServers, loggingCfg, sandboxCfg, config.SecurityConfig{}, in, out, replayOut)
+}
+
+func newAgentWithOptions(client *ollama.Client, ollamaCfg config.OllamaConfig, mcpServers []config.MCPServerConfig, loggingCfg config.LoggingConfig, sandboxCfg config.SandboxConfig, securityCfg config.SecurityConfig, in io.Reader, out io.Writer, replayOut string) (*agent.Agent, *mcphub.Manager, func() error, error) {
 	if in == nil {
 		in = os.Stdin
 	}
@@ -182,7 +192,11 @@ func newAgentWithReplay(client *ollama.Client, ollamaCfg config.OllamaConfig, mc
 	}
 	policy := security.DefaultPolicy(workspace)
 	prompter := NewTerminalPrompter(in, out)
-	approvals := security.NewApprovalManager(prompter)
+	approvalMode := security.ApprovalModePrompt
+	if securityCfg.FullAccess {
+		approvalMode = security.ApprovalModeFullAccess
+	}
+	approvals := security.NewApprovalManagerWithMode(prompter, approvalMode)
 
 	hooks := agent.Hooks{
 		OnAssistantThought: func(content string) {
@@ -359,8 +373,12 @@ func runChatREPLWithIO(ctx context.Context, in io.Reader, out io.Writer, executo
 			continue
 
 		case "/help":
-			fmt.Fprintln(out, "REPL Commands: /help, /servers, /tools, /clear, /exit, /quit")
+			fmt.Fprintln(out, "REPL Commands: /help, /servers, /tools, /full-access [on|off], /clear, /exit, /quit")
 			fmt.Fprintln(out)
+			continue
+
+		case "/full-access", "/full-access status", "/full-access on", "/full-access off":
+			handleREPLFullAccess(scanner, out, executor.ApprovalManager(), input)
 			continue
 
 		case "/servers":
@@ -405,7 +423,56 @@ func runChatREPLWithIO(ctx context.Context, in io.Reader, out io.Writer, executo
 			continue
 		}
 
-		fmt.Fprintf(out, "\nMCP Hub > %s\n", reply)
+		fmt.Fprintf(out, "\nKallisto > %s\n", reply)
 		fmt.Fprintf(out, "Response received (%.2fs)\n\n", elapsed.Seconds())
+	}
+}
+
+func handleREPLFullAccess(scanner *bufio.Scanner, out io.Writer, approvals *security.ApprovalManager, command string) {
+	if approvals == nil {
+		fmt.Fprint(out, "No approval manager configured for this session.\n\n")
+		return
+	}
+
+	fields := strings.Fields(strings.ToLower(strings.TrimSpace(command)))
+	action := "status"
+	if len(fields) > 1 {
+		action = fields[1]
+	}
+
+	switch action {
+	case "status":
+		switch {
+		case approvals.IsFullAccessGranted():
+			fmt.Fprint(out, "Full access mode: ON (permitted commands execute without re-prompting; policy denials still apply).\n\n")
+		case approvals.Mode() == security.ApprovalModeFullAccess:
+			fmt.Fprint(out, "Full access mode: PENDING (asks one permission on next permitted command, then runs others without prompting).\n\n")
+		default:
+			fmt.Fprint(out, "Full access mode: OFF (prompts for each command unless [F] Full access is selected).\n\n")
+		}
+
+	case "on":
+		if approvals.IsFullAccessGranted() {
+			fmt.Fprint(out, "Full access mode is already ON for this session.\n\n")
+			return
+		}
+		fmt.Fprint(out, "Enable full access for this session? Future permitted commands will run without prompting [y/N]: ")
+		if !scanner.Scan() {
+			fmt.Fprint(out, "\nFull access unchanged.\n\n")
+			return
+		}
+		ans := strings.ToLower(strings.TrimSpace(scanner.Text()))
+		if ans == "y" || ans == "yes" || ans == "a" || ans == "allow" {
+			approvals.SetMode(security.ApprovalModeFullAccess)
+			approvals.SetFullAccess(true)
+			fmt.Fprint(out, "Full access mode enabled for this session (policy boundaries remain enforced).\n\n")
+		} else {
+			fmt.Fprint(out, "Full access request cancelled.\n\n")
+		}
+
+	case "off":
+		approvals.SetFullAccess(false)
+		approvals.SetMode(security.ApprovalModePrompt)
+		fmt.Fprint(out, "Full access mode disabled; per-command approval restored.\n\n")
 	}
 }

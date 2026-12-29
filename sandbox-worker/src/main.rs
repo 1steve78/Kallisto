@@ -31,6 +31,22 @@ struct AppState {
 struct HealthResponse {
     status: &'static str,
     workspace: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vpn: Option<VpnHealth>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct VpnHealth {
+    configured: bool,
+    connected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interface: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ip: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    routes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -257,13 +273,30 @@ fn map_tmux_error(err: TmuxError) -> ApiError {
     }
 }
 
-async fn healthz(State(state): State<Arc<AppState>>) -> Result<Json<HealthResponse>, ApiError> {
+async fn healthz(
+    State(state): State<Arc<AppState>>,
+) -> Result<(StatusCode, Json<HealthResponse>), ApiError> {
     let root = state.workspace.root();
     match std::fs::metadata(root) {
-        Ok(meta) if meta.is_dir() => Ok(Json(HealthResponse {
-            status: "ok",
-            workspace: root.display().to_string(),
-        })),
+        Ok(meta) if meta.is_dir() => {
+            let vpn = check_vpn_health();
+            let unhealthy_vpn = vpn
+                .as_ref()
+                .is_some_and(|status| status.configured && !status.connected);
+            let (status_code, status_label) = if unhealthy_vpn {
+                (StatusCode::SERVICE_UNAVAILABLE, "unhealthy")
+            } else {
+                (StatusCode::OK, "ok")
+            };
+            Ok((
+                status_code,
+                Json(HealthResponse {
+                    status: status_label,
+                    workspace: root.display().to_string(),
+                    vpn,
+                }),
+            ))
+        }
         Ok(_) => Err(ApiError::ServiceUnavailable(
             "workspace root is no longer a directory".into(),
         )),
@@ -271,6 +304,145 @@ async fn healthz(State(state): State<Arc<AppState>>) -> Result<Json<HealthRespon
             "workspace root unavailable: {e}"
         ))),
     }
+}
+
+fn check_vpn_health() -> Option<VpnHealth> {
+    let config_path = std::env::var("HTB_OVPN_CONFIG").ok()?;
+    let trimmed = config_path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    Some(inspect_vpn_health(
+        std::path::Path::new("/run/openvpn.pid"),
+        std::path::Path::new("/run/openvpn.log"),
+    ))
+}
+
+#[cfg(unix)]
+fn inspect_vpn_health(pid_path: &std::path::Path, log_path: &std::path::Path) -> VpnHealth {
+    let pid_alive = is_pid_alive(pid_path);
+    let iface_info = detect_vpn_interface();
+    let (interface, ip) = match iface_info {
+        Some((iface, cidr)) => (Some(iface), Some(cidr)),
+        None => (None, None),
+    };
+    let routes = interface
+        .as_deref()
+        .map(detect_vpn_routes)
+        .unwrap_or_default();
+    let init_completed = std::fs::read_to_string(log_path)
+        .map(|body| body.contains("Initialization Sequence Completed"))
+        .unwrap_or(false);
+    let has_via_route = routes.iter().any(|r| r.contains(" via "));
+
+    let (connected, error) = if !pid_alive {
+        (
+            false,
+            Some("OpenVPN daemon is not running (/run/openvpn.pid missing or exited)".to_string()),
+        )
+    } else if interface.is_none() || ip.is_none() {
+        (
+            false,
+            Some("no active tun/tap interface with an IPv4 address found".to_string()),
+        )
+    } else if !init_completed && !has_via_route {
+        (
+            false,
+            Some("OpenVPN tunnel initialization/routes have not completed".to_string()),
+        )
+    } else {
+        (true, None)
+    };
+
+    VpnHealth {
+        configured: true,
+        connected,
+        interface,
+        ip,
+        routes,
+        error,
+    }
+}
+
+#[cfg(not(unix))]
+fn inspect_vpn_health(_pid_path: &std::path::Path, _log_path: &std::path::Path) -> VpnHealth {
+    VpnHealth {
+        configured: true,
+        connected: false,
+        interface: None,
+        ip: None,
+        routes: Vec::new(),
+        error: Some("OpenVPN TUN inspection is only supported in the Linux container".to_string()),
+    }
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid_path: &std::path::Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(pid_path) else {
+        return false;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        return false;
+    };
+    let stat_path = format!("/proc/{pid}/stat");
+    let Ok(stat) = std::fs::read_to_string(stat_path) else {
+        return false;
+    };
+    if let Some(after_comm) = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start()) {
+        return !after_comm.starts_with('Z');
+    }
+    true
+}
+
+#[cfg(unix)]
+fn detect_vpn_interface() -> Option<(String, String)> {
+    let output = std::process::Command::new("ip")
+        .args(["-4", "-o", "addr", "show"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_ip_addr_for_vpn(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(unix)]
+fn detect_vpn_routes(iface: &str) -> Vec<String> {
+    let output = match std::process::Command::new("ip")
+        .args(["-4", "route", "show", "dev", iface])
+        .output()
+    {
+        Ok(out) if out.status.success() => out,
+        _ => return Vec::new(),
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
+}
+
+#[cfg(any(unix, test))]
+fn parse_ip_addr_for_vpn(stdout: &str) -> Option<(String, String)> {
+    for line in stdout.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(_idx), Some(raw_iface), Some(family), Some(cidr)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let iface = raw_iface.split('@').next().unwrap_or(raw_iface);
+        let is_tun_or_tap = iface.len() > 3
+            && (iface.starts_with("tun") || iface.starts_with("tap"))
+            && iface[3..].chars().all(|c| c.is_ascii_digit());
+        if !is_tun_or_tap || family != "inet" {
+            continue;
+        }
+        return Some((iface.to_string(), cidr.to_string()));
+    }
+    None
 }
 
 async fn execute(
@@ -720,5 +892,46 @@ mod tests {
         assert_eq!(nf_res["code"], "session_not_found");
 
         handle.abort();
+    }
+
+    #[test]
+    fn parses_vpn_interface_and_serializes_optional_health_vpn() {
+        let sample = "\
+1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever
+2: eth0@if65    inet 172.19.0.2/16 brd 172.19.255.255 scope global eth0\\       valid_lft forever preferred_lft forever
+3: tun0    inet 10.10.14.140/23 scope global tun0\\       valid_lft forever preferred_lft forever
+";
+        assert_eq!(
+            parse_ip_addr_for_vpn(sample),
+            Some(("tun0".to_string(), "10.10.14.140/23".to_string()))
+        );
+        assert_eq!(
+            parse_ip_addr_for_vpn("1: lo    inet 127.0.0.1/8 scope host lo\n\n"),
+            None
+        );
+
+        let without_vpn = serde_json::to_value(HealthResponse {
+            status: "ok",
+            workspace: "/workspace".to_string(),
+            vpn: None,
+        })
+        .unwrap();
+        assert!(without_vpn.get("vpn").is_none());
+
+        let with_vpn = serde_json::to_value(HealthResponse {
+            status: "ok",
+            workspace: "/workspace".to_string(),
+            vpn: Some(VpnHealth {
+                configured: true,
+                connected: true,
+                interface: Some("tun0".to_string()),
+                ip: Some("10.10.14.140/23".to_string()),
+                routes: vec!["10.129.0.0/16 via 10.10.14.1".to_string()],
+                error: None,
+            }),
+        })
+        .unwrap();
+        assert_eq!(with_vpn["vpn"]["interface"], "tun0");
+        assert_eq!(with_vpn["vpn"]["connected"], true);
     }
 }

@@ -17,7 +17,12 @@ type Config struct {
 	Ollama     OllamaConfig      `yaml:"ollama"`
 	Logging    LoggingConfig     `yaml:"logging"`
 	Sandbox    SandboxConfig     `yaml:"sandbox"`
+	Security   SecurityConfig    `yaml:"security"`
 	MCPServers []MCPServerConfig `yaml:"mcp_servers"`
+}
+
+type SecurityConfig struct {
+	FullAccess bool `yaml:"full_access"`
 }
 
 type LoggingConfig struct {
@@ -59,7 +64,7 @@ const (
 func defaultConfig() *Config {
 	return &Config{
 		App: AppConfig{
-			Name:    "mcp-hub",
+			Name:    "kallisto",
 			Version: "0.1.0-dev",
 		},
 		Ollama: OllamaConfig{
@@ -118,6 +123,13 @@ func applyEnvOverrides(cfg *Config) error {
 			return fmt.Errorf("invalid MCP_HUB_SANDBOX_TIMEOUT %q: must be an integer: %w", val, err)
 		}
 		cfg.Sandbox.TimeoutSeconds = timeout
+	}
+	if val, ok := os.LookupEnv("MCP_HUB_FULL_ACCESS"); ok {
+		fullAccess, err := strconv.ParseBool(strings.TrimSpace(val))
+		if err != nil {
+			return fmt.Errorf("invalid MCP_HUB_FULL_ACCESS %q: must be a boolean: %w", val, err)
+		}
+		cfg.Security.FullAccess = fullAccess
 	}
 	return nil
 }

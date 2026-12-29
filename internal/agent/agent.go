@@ -187,6 +187,14 @@ func (a *Agent) ToolDefinitions() []tools.ToolDefinition {
 	return a.registry.Definitions()
 }
 
+// ApprovalManager returns the configured ApprovalManager, if any.
+func (a *Agent) ApprovalManager() *security.ApprovalManager {
+	if a == nil {
+		return nil
+	}
+	return a.security.Approvals
+}
+
 // Clear resets the agent to a new conversation while preserving its system prompt.
 func (a *Agent) Clear() {
 	a.history = nil

@@ -206,3 +206,116 @@ sandbox:
 		}
 	}
 }
+
+func TestMCPServeFullAccessAsksOnceAndAuditsSessionGrant(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable() error = %v", err)
+	}
+
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	var commands []string
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/execute" {
+			http.NotFound(w, r)
+			return
+		}
+		var req tools.SandboxExecuteRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		commands = append(commands, req.Command)
+		exit0 := 0
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tools.SandboxCommandResult{
+			CommandID: "cmd-fa",
+			Status:    "completed",
+			Stdout:    "fa:" + req.Command,
+			ExitCode:  &exit0,
+		})
+	}))
+	defer worker.Close()
+
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfgYAML := `ollama:
+  base_url: "http://localhost:11434"
+  default_model: "qwen3:1.7b"
+  timeout_seconds: 30
+sandbox:
+  worker_url: "` + worker.URL + `"
+  engagement_id: "default"
+  timeout_seconds: 5
+`
+	if err := os.WriteFile(cfgPath, []byte(cfgYAML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Only one approval ("a\n") is supplied for two run_command invocations.
+	var promptOut bytes.Buffer
+	prompter := NewTerminalPrompter(strings.NewReader("a\n"), &promptOut)
+
+	client := mcphub.NewClient(mcphub.ServerConfig{
+		Name:      "mcp-hub-self",
+		Transport: "stdio",
+		Command:   exe,
+		Args:      []string{"--config", cfgPath, "mcp", "serve", "--engagement", "fa", "--full-access"},
+		Env: map[string]string{
+			"GO_WANT_MCP_SERVE_SUBPROCESS": "1",
+		},
+		Enabled:  true,
+		Prompter: prompter,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	if err := client.Connect(ctx); err != nil {
+		t.Fatalf("client.Connect() error = %v", err)
+	}
+	defer func() { _ = client.Close() }()
+
+	res1, err := client.CallTool(ctx, "run_command", map[string]any{"command": "id"})
+	if err != nil || res1.IsError {
+		t.Fatalf("call 1 failed: res=%#v err=%v", res1, err)
+	}
+	res2, err := client.CallTool(ctx, "run_command", map[string]any{"command": "ip route"})
+	if err != nil || res2.IsError {
+		t.Fatalf("call 2 failed: res=%#v err=%v", res2, err)
+	}
+	if _, err := client.CallTool(ctx, "run_command", map[string]any{"command": "ls", "cwd": "../../etc"}); err == nil {
+		t.Fatalf("escaping cwd should still be blocked in full access mode")
+	}
+
+	if len(commands) != 2 {
+		t.Fatalf("worker commands = %#v, want 2", commands)
+	}
+	if strings.Count(promptOut.String(), "TOOL APPROVAL") != 1 {
+		t.Fatalf("expected exactly 1 approval box in full-access mode, got:\n%s", promptOut.String())
+	}
+
+	if err := client.Close(); err != nil {
+		t.Fatalf("client.Close() error = %v", err)
+	}
+
+	auditRaw, err := os.ReadFile(filepath.Join(dir, "audits", "engagement-fa.jsonl"))
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(auditRaw)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 audit records, got %d:\n%s", len(lines), string(auditRaw))
+	}
+	wantApprovals := []string{"session_granted", "full_access_auto", "policy_blocked"}
+	for i, want := range wantApprovals {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &rec); err != nil {
+			t.Fatalf("audit line %d invalid JSON: %v", i, err)
+		}
+		if rec["approval"] != want {
+			t.Errorf("audit line %d approval = %v, want %q", i, rec["approval"], want)
+		}
+	}
+}

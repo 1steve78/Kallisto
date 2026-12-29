@@ -31,7 +31,7 @@ func NewClient(cfg ServerConfig) *Client {
 	}
 
 	sdkClient := mcp.NewClient(&mcp.Implementation{
-		Name:    "mcp-hub",
+		Name:    "kallisto",
 		Version: "0.1.0",
 	}, clientOpts)
 
@@ -61,16 +61,23 @@ func makeElicitationHandler(prompter security.ApprovalPrompter) func(context.Con
 		if err != nil {
 			return nil, err
 		}
-		if decision == security.ApprovalAllow {
+		switch decision {
+		case security.ApprovalAllow:
 			return &mcp.ElicitResult{
 				Action:  "accept",
 				Content: map[string]any{"decision": "allow"},
 			}, nil
+		case security.ApprovalAllowSession:
+			return &mcp.ElicitResult{
+				Action:  "accept",
+				Content: map[string]any{"decision": "full_access"},
+			}, nil
+		default:
+			return &mcp.ElicitResult{
+				Action:  "decline",
+				Content: map[string]any{"decision": "deny"},
+			}, nil
 		}
-		return &mcp.ElicitResult{
-			Action:  "decline",
-			Content: map[string]any{"decision": "deny"},
-		}, nil
 	}
 }
 

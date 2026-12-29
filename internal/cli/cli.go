@@ -53,7 +53,7 @@ func process(arg []string) (string, error) {
 
 	case "chat":
 		client := ollama.NewClient(cfg.Ollama)
-		return runChat(client, cfg.Ollama, cfg.MCPServers, cfg.Logging, cfg.Sandbox, rest[1:])
+		return runChatWithSecurity(client, cfg.Ollama, cfg.MCPServers, cfg.Logging, cfg.Sandbox, cfg.Security, rest[1:])
 
 	case "servers":
 		return runServers(cfg, rest[1:])
@@ -183,7 +183,7 @@ func cutConfigFlagValue(arg string) (string, bool) {
 }
 
 func printHelp() string {
-	return `MCP Hub - Local AI Developer Assistant
+	return `Kallisto - Local AI Developer Assistant
 
 Usage: mcp-hub [--config <path>] <command> [flags]
 
@@ -193,10 +193,10 @@ Global Flags:
 Commands:
   version   Print the current version
   models    List available Ollama models
-  chat      Start a chat session (--model, -m)
+  chat      Start a chat session (--model, -m, --full-access)
   servers   Inspect configured MCP servers (--no-connect, --tools, --json, --timeout)
   doctor    Verify config, host workspace mount, and sandbox worker health (--json, --timeout)
-  mcp       Run MCP server commands (mcp serve [--engagement <id>])
+  mcp       Run MCP server commands (mcp serve [--engagement <id>] [--full-access])
   replay    Replay or diff recorded runs (replay run|diff|show|list)
   help      Show this help message`
 }

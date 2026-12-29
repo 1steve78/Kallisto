@@ -214,6 +214,12 @@ func NewServer(implName, implVersion string, registry *tools.Registry, runner To
 
 			callCtx := WithServerSession(ctx, session)
 			callCtx = withMRTRState(callCtx, state)
+			if state.isRetry && state.stateErr != nil {
+				return &mcp.CallToolResult{
+					Content: []mcp.Content{&mcp.TextContent{Text: state.stateErr.Error()}},
+					IsError: true,
+				}, nil
+			}
 			res := runner.Execute(callCtx, callID, toolName, rawArgs)
 			if state.pending != nil {
 				token, err := pending.put(session, toolName, argsHash)
@@ -252,8 +258,8 @@ var approvalElicitSchema = map[string]any{
 		"decision": map[string]any{
 			"type":        "string",
 			"title":       "Approval Decision",
-			"description": "Enter 'allow' to approve once or 'deny' to reject",
-			"enum":        []any{"allow", "deny"},
+			"description": "Enter 'allow' to approve once, 'full_access' to approve this and all remaining permitted operations in this session without re-prompting, or 'deny' to reject",
+			"enum":        []any{"allow", "full_access", "deny"},
 		},
 	},
 	"required": []any{"decision"},
@@ -279,12 +285,7 @@ func (p *mcpApprovalPrompter) PromptApproval(ctx context.Context, req security.A
 		if state.elicitResult == nil {
 			return security.ApprovalDeny, errors.New("missing MCP elicitation approval response (fail-closed)")
 		}
-		if state.elicitResult.Action == "accept" {
-			if decision, ok := state.elicitResult.Content["decision"].(string); ok && strings.EqualFold(strings.TrimSpace(decision), "allow") {
-				return security.ApprovalAllow, nil
-			}
-		}
-		return security.ApprovalDeny, nil
+		return parseElicitApprovalDecision(state.elicitResult), nil
 	}
 
 	if ss := ServerSessionFromContext(ctx); sessionSupportsElicitation(ss) {
@@ -305,18 +306,31 @@ func (p *mcpApprovalPrompter) PromptApproval(ctx context.Context, req security.A
 		if err != nil {
 			return security.ApprovalDeny, fmt.Errorf("MCP elicitation approval failed (fail-closed): %w", err)
 		}
-		if res != nil && res.Action == "accept" {
-			if decision, ok := res.Content["decision"].(string); ok && strings.EqualFold(strings.TrimSpace(decision), "allow") {
-				return security.ApprovalAllow, nil
-			}
-		}
-		return security.ApprovalDeny, nil
+		return parseElicitApprovalDecision(res), nil
 	}
 
 	if p.fallback != nil {
 		return p.fallback.PromptApproval(ctx, req)
 	}
 	return security.ApprovalDeny, security.ErrNoApprovalPrompt
+}
+
+func parseElicitApprovalDecision(res *mcp.ElicitResult) security.ApprovalDecision {
+	if res == nil || res.Action != "accept" {
+		return security.ApprovalDeny
+	}
+	decision, ok := res.Content["decision"].(string)
+	if !ok {
+		return security.ApprovalDeny
+	}
+	switch strings.ToLower(strings.TrimSpace(decision)) {
+	case "allow":
+		return security.ApprovalAllow
+	case "full_access", "allow_session", "allow_all", "session":
+		return security.ApprovalAllowSession
+	default:
+		return security.ApprovalDeny
+	}
 }
 
 func sessionSupportsElicitation(ss *mcp.ServerSession) bool {
@@ -329,7 +343,11 @@ func sessionSupportsElicitation(ss *mcp.ServerSession) bool {
 
 func formatElicitMessage(req security.ApprovalRequest) string {
 	argsJSON, _ := json.Marshal(req.Args)
-	return fmt.Sprintf("Approve %s (%s, Risk: %s) in workspace %q? Args: %s",
+	if req.FullAccessPrompt {
+		return fmt.Sprintf("FULL ACCESS MODE: Approve %s (%s, Risk: %s) in workspace %q? Approving grants session full access so remaining permitted operations run without asking again. Args: %s",
+			req.ToolName, req.Category, req.RiskLevel, req.Workspace, string(argsJSON))
+	}
+	return fmt.Sprintf("Approve %s (%s, Risk: %s) in workspace %q? Choose 'allow' once or 'full_access' to auto-approve remaining permitted operations in this session. Args: %s",
 		req.ToolName, req.Category, req.RiskLevel, req.Workspace, string(argsJSON))
 }
 

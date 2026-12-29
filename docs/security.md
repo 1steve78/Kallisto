@@ -26,7 +26,13 @@ The execution pipeline enforces a strict separation between what the model knows
 An agent should only be granted the minimum capabilities necessary to complete its task. By categorizing tools (e.g., separating `Read` from `Write` and `Delete`) and restricting file operations to a specific project workspace, we limit the blast radius of prompt injections or model hallucinations.
 
 ### Human-in-the-Loop (HITL) Execution
-Autonomous execution carries high risk when operations mutate state or interact with external systems. HITL execution pauses the runtime before side-effecting operations (such as `write_file`) and presents the exact, validated parameters to the user for explicit approval before the Tool Executor runs the code.
+Autonomous execution carries high risk when operations mutate state or interact with external systems. HITL execution pauses the runtime before side-effecting operations (such as `write_file` or `run_command`) and presents the exact, validated parameters to the user for explicit approval before the Tool Executor runs the code.
+
+#### Full Access Mode (Ask-Once Session Grant)
+For longer interactive sessions (such as multi-step reconnaissance in the Kali sandbox), users can grant **Full Access** once per session:
+- At any approval prompt, choosing `[F] Full access` (terminal) or `"full_access"` (MCP Elicitation) approves the current call and authorizes remaining policy-permitted operations in that session without re-prompting.
+- Starting `mcp-hub chat --full-access` or `mcp-hub mcp serve --full-access` (or setting `security.full_access: true` / `MCP_HUB_FULL_ACCESS=true`) uses ask-once mode: the first risky operation still requires explicit human confirmation, after which subsequent permitted operations run without prompting. In `chat`, `/full-access [on|off]` toggles this mode interactively.
+- **Policy Invariants Never Bypassed:** Full access only removes repetitive HITL prompts for `require_approval` categories. `DecisionDeny` rules (`delete_file`, unregistered tools, and workspace/sandbox `cwd` boundary checks), container isolation, and audit/replay logging remain strictly enforced.
 
 ### Fail-Open vs. Fail-Closed Security
 * **Fail-Open:** If a security check encounters an error, missing configuration, or unknown input, access is granted.

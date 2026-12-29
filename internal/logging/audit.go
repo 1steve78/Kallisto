@@ -25,11 +25,13 @@ const (
 type AuditApproval string
 
 const (
-	ApprovalAutoAllowed   AuditApproval = "auto_allowed"
-	ApprovalUserApproved  AuditApproval = "user_approved"
-	ApprovalUserDenied    AuditApproval = "user_denied"
-	ApprovalPolicyBlocked AuditApproval = "policy_blocked"
-	ApprovalPromptError   AuditApproval = "prompt_error"
+	ApprovalAutoAllowed    AuditApproval = "auto_allowed"
+	ApprovalUserApproved   AuditApproval = "user_approved"
+	ApprovalSessionGranted AuditApproval = "session_granted"
+	ApprovalFullAccessAuto AuditApproval = "full_access_auto"
+	ApprovalUserDenied     AuditApproval = "user_denied"
+	ApprovalPolicyBlocked  AuditApproval = "policy_blocked"
+	ApprovalPromptError    AuditApproval = "prompt_error"
 )
 
 type AuditExecution string

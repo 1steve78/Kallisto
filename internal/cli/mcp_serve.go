@@ -23,7 +23,7 @@ import (
 
 func runMCPCommand(cfg *config.Config, args []string) (string, error) {
 	if len(args) == 0 {
-		return "", errors.New("usage: mcp-hub mcp serve [--engagement <id>] [--workspace <path>] [--sandbox-url <url>] [--audit-file <path>]")
+		return "", errors.New("usage: mcp-hub mcp serve [--engagement <id>] [--workspace <path>] [--sandbox-url <url>] [--audit-file <path>] [--full-access]")
 	}
 
 	switch args[0] {
@@ -44,6 +44,7 @@ func runMCPServe(cfg *config.Config, args []string) (serveErr error) {
 	sandboxURLFlag := fs.String("sandbox-url", cfg.Sandbox.WorkerURL, "sandbox worker base URL")
 	auditFileFlag := fs.String("audit-file", cfg.Logging.AuditFile, "audit JSONL output file path")
 	replayOutFlag := fs.String("replay-out", "", "optional deterministic replay trace JSON output path")
+	fullAccessFlag := fs.Bool("full-access", cfg.Security.FullAccess, "ask once for permission, then auto-approve subsequent permitted operations in this session")
 
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -129,7 +130,11 @@ func runMCPServe(cfg *config.Config, args []string) (serveErr error) {
 	}()
 
 	prompter := mcphub.NewMCPApprovalPrompter(ttyFallback)
-	approvals := security.NewApprovalManager(prompter)
+	approvalMode := security.ApprovalModePrompt
+	if *fullAccessFlag {
+		approvalMode = security.ApprovalModeFullAccess
+	}
+	approvals := security.NewApprovalManagerWithMode(prompter, approvalMode)
 	policy := security.DefaultPolicy(ws)
 
 	runner := agent.NewToolRunner(registry, agent.SecurityConfig{

@@ -205,12 +205,12 @@ func TestRunChatREPLWithIOHandlesSlashCommandsAndPrompts(t *testing.T) {
 
 	text := output.String()
 	for _, want := range []string{
-		"REPL Commands: /help, /servers, /tools, /clear, /exit, /quit",
+		"REPL Commands: /help, /servers, /tools, /full-access [on|off], /clear, /exit, /quit",
 		"MCP Servers (1):",
 		"- github [Disabled]",
 		"Registered Tools (1):",
 		"- get_time:",
-		"MCP Hub > Hello from mock model",
+		"Kallisto > Hello from mock model",
 		"Conversation cleared.",
 		"Session ended.",
 	} {
@@ -344,7 +344,7 @@ func TestNewAgentDegradesGracefullyAndWritesAuditToFile(t *testing.T) {
 		"Warning: 1 MCP server(s) failed to connect",
 		"- broken [Failed]",
 		"- github [Disabled]",
-		"MCP Hub > Checked the current time.",
+		"Kallisto > Checked the current time.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("REPL output missing %q:\n%s", want, text)
@@ -718,6 +718,140 @@ func TestLiveDockerSandboxStage4EndToEnd(t *testing.T) {
 		}
 		if rec["tool"] != wantTool || rec["decision"] != "allowed" || rec["approval"] != "user_approved" || rec["execution"] != "success" {
 			t.Errorf("audit line %d = %#v, want allowed/user_approved/success for %s", i, rec, wantTool)
+		}
+	}
+}
+
+func TestChatFullAccessModeAsksOnceAndRunsSubsequentCommandsWithoutPrompt(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+
+	var commands []string
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/execute" {
+			http.NotFound(w, r)
+			return
+		}
+		var req tools.SandboxExecuteRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		commands = append(commands, req.Command)
+		exit0 := 0
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tools.SandboxCommandResult{
+			CommandID: fmt.Sprintf("cmd-%d", len(commands)),
+			Status:    "completed",
+			Stdout:    "ran:" + req.Command,
+			ExitCode:  &exit0,
+		})
+	}))
+	defer worker.Close()
+
+	turn := 0
+	mockOllama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat" {
+			http.NotFound(w, r)
+			return
+		}
+		turn++
+		w.Header().Set("Content-Type", "application/json")
+		var msg ollama.Message
+		switch turn {
+		case 1:
+			msg = ollama.Message{
+				Role: ollama.RoleAssistant,
+				ToolCalls: []ollama.ToolCall{
+					{ID: "c1", Function: ollama.FunctionCall{Name: "run_command", Arguments: json.RawMessage(`{"command":"id"}`)}},
+					{ID: "c2", Function: ollama.FunctionCall{Name: "run_command", Arguments: json.RawMessage(`{"command":"uname -a"}`)}},
+					{ID: "c3", Function: ollama.FunctionCall{Name: "run_command", Arguments: json.RawMessage(`{"command":"ls","cwd":"../../etc"}`)}},
+				},
+			}
+		default:
+			msg = ollama.Message{Role: ollama.RoleAssistant, Content: "Completed full-access run."}
+		}
+		_ = json.NewEncoder(w).Encode(ollama.ChatResponse{Model: "test-model", Message: msg, Done: true})
+	}))
+	defer mockOllama.Close()
+
+	client := ollama.NewClient(config.OllamaConfig{BaseURL: mockOllama.URL, DefaultModel: "test-model", TimeoutSeconds: 5})
+	var sessionOut bytes.Buffer
+	// Provide only ONE approval line ("a\n") for two permitted run_command calls.
+	executor, _, cleanup, err := newAgentWithOptions(
+		client,
+		config.OllamaConfig{},
+		nil,
+		config.LoggingConfig{},
+		config.SandboxConfig{WorkerURL: worker.URL, EngagementID: "default", TimeoutSeconds: 5},
+		config.SecurityConfig{FullAccess: true},
+		strings.NewReader("a\n"),
+		&sessionOut,
+		"",
+	)
+	if err != nil {
+		t.Fatalf("newAgentWithOptions() error = %v", err)
+	}
+
+	reply, err := executor.Run(context.Background(), "Run two commands and verify policy")
+	if closeErr := cleanup(); closeErr != nil {
+		t.Fatalf("cleanup() error = %v", closeErr)
+	}
+	if err != nil {
+		t.Fatalf("executor.Run() error = %v", err)
+	}
+	if reply != "Completed full-access run." {
+		t.Fatalf("reply = %q", reply)
+	}
+	if len(commands) != 2 || commands[0] != "id" || commands[1] != "uname -a" {
+		t.Fatalf("commands = %#v, want [id, uname -a]", commands)
+	}
+
+	rendered := sessionOut.String()
+	if strings.Count(rendered, "TOOL APPROVAL") != 1 {
+		t.Fatalf("expected exactly 1 approval prompt, got:\n%s", rendered)
+	}
+
+	rawAudit, err := os.ReadFile(filepath.Join(dir, "audits", "engagement-default.jsonl"))
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawAudit)), "\n")
+	if len(lines) != 3 {
+		t.Fatalf("expected 3 audit lines, got %d:\n%s", len(lines), string(rawAudit))
+	}
+	wantApprovals := []string{"session_granted", "full_access_auto", "policy_blocked"}
+	for i, want := range wantApprovals {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(lines[i]), &rec); err != nil {
+			t.Fatalf("invalid audit line %d: %v", i, err)
+		}
+		if rec["approval"] != want {
+			t.Errorf("audit line %d approval = %v, want %q", i, rec["approval"], want)
+		}
+	}
+
+	// Verify /full-access REPL toggle works cleanly.
+	var replOut bytes.Buffer
+	_, err = runChatREPLWithIO(
+		context.Background(),
+		strings.NewReader("/full-access status\n/full-access off\n/full-access on\ny\n/full-access status\n/exit\n"),
+		&replOut,
+		executor,
+		nil,
+		5*time.Second,
+	)
+	if err != nil {
+		t.Fatalf("runChatREPLWithIO() error = %v", err)
+	}
+	replText := replOut.String()
+	for _, want := range []string{
+		"Full access mode: ON",
+		"Full access mode disabled",
+		"Full access mode enabled for this session",
+	} {
+		if !strings.Contains(replText, want) {
+			t.Errorf("REPL output missing %q:\n%s", want, replText)
 		}
 	}
 }

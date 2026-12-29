@@ -108,7 +108,7 @@ func TestLoadWithLocalOverlaysConfigAndRespectsEnv(t *testing.T) {
 	localPath := filepath.Join(dir, "config.local.yaml")
 
 	baseYAML := `app:
-  name: "mcp-hub"
+  name: "kallisto"
   version: "0.1.0-dev"
 ollama:
   base_url: "http://localhost:11434"
@@ -278,5 +278,34 @@ func TestLoadSandboxDefaultsOverridesAndValidation(t *testing.T) {
 	t.Setenv("ENGAGEMENT_ID", "../escape")
 	if _, err := Load(path); err == nil {
 		t.Fatal("Load() error = nil for traversing ENGAGEMENT_ID")
+	}
+}
+
+func TestLoadSupportsSecurityFullAccessAndEnvOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte("security:\n  full_access: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if !cfg.Security.FullAccess {
+		t.Fatalf("Security.FullAccess = false, want true")
+	}
+
+	t.Setenv("MCP_HUB_FULL_ACCESS", "false")
+	cfg, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load() with env override error = %v", err)
+	}
+	if cfg.Security.FullAccess {
+		t.Fatalf("Security.FullAccess = true, want false after env override")
+	}
+
+	t.Setenv("MCP_HUB_FULL_ACCESS", "not-a-bool")
+	if _, err := Load(path); err == nil {
+		t.Fatal("Load() error = nil for invalid MCP_HUB_FULL_ACCESS")
 	}
 }

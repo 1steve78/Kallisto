@@ -165,14 +165,17 @@ func executeToolWithSecurity(
 		event.Approval = logging.ApprovalAutoAllowed
 	}
 
+	var approvalOutcome security.ApprovalOutcome
 	if sec.Approvals != nil {
-		if err := sec.Approvals.Authorize(
+		var err error
+		approvalOutcome, err = sec.Approvals.AuthorizeDetailed(
 			ctx,
 			callID,
 			security.ToolRequest{ToolName: toolName, Args: args},
 			eval,
 			sec.Policy.WorkspaceRoot(),
-		); err != nil {
+		)
+		if err != nil {
 			if errors.Is(err, security.ErrApprovalPending) {
 				skipAudit = true
 				return tools.Result{Content: err.Error(), IsError: true}
@@ -203,7 +206,14 @@ func executeToolWithSecurity(
 
 	if eval.Decision == security.DecisionRequireApproval {
 		event.Decision = logging.DecisionLoggedAllowed
-		event.Approval = logging.ApprovalUserApproved
+		switch approvalOutcome {
+		case security.ApprovalOutcomeSessionGranted:
+			event.Approval = logging.ApprovalSessionGranted
+		case security.ApprovalOutcomeFullAccessAuto:
+			event.Approval = logging.ApprovalFullAccessAuto
+		default:
+			event.Approval = logging.ApprovalUserApproved
+		}
 	}
 
 	execArgs := rawArgs

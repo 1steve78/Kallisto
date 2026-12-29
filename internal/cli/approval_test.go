@@ -143,3 +143,46 @@ func TestTerminalPrompterFormatsExecuteAndCommandIDTargets(t *testing.T) {
 		t.Errorf("command_id duplicated in extra args:\n%s", rendered)
 	}
 }
+
+func TestTerminalPrompterSupportsFullAccessChoices(t *testing.T) {
+	t.Run("default prompt grants session full access on F", func(t *testing.T) {
+		var output bytes.Buffer
+		prompter := NewTerminalPrompter(strings.NewReader("f\n"), &output)
+
+		decision, err := prompter.PromptApproval(context.Background(), security.ApprovalRequest{
+			CallID:    "exec-f",
+			ToolName:  "run_command",
+			Category:  security.PermExecute,
+			RiskLevel: security.RiskHigh,
+			Args:      map[string]any{"command": "id"},
+		})
+		if err != nil || decision != security.ApprovalAllowSession {
+			t.Fatalf("PromptApproval() = (%q, %v), want (%q, nil)", decision, err, security.ApprovalAllowSession)
+		}
+		rendered := output.String()
+		if !strings.Contains(rendered, "[F] Full access") || !strings.Contains(rendered, "->Allowed (full access enabled for this session)") {
+			t.Fatalf("unexpected full access output:\n%s", rendered)
+		}
+	})
+
+	t.Run("full-access ask-once prompt grants session full access on A", func(t *testing.T) {
+		var output bytes.Buffer
+		prompter := NewTerminalPrompter(strings.NewReader("a\n"), &output)
+
+		decision, err := prompter.PromptApproval(context.Background(), security.ApprovalRequest{
+			CallID:           "exec-fa",
+			ToolName:         "run_command",
+			Category:         security.PermExecute,
+			RiskLevel:        security.RiskHigh,
+			Args:             map[string]any{"command": "id"},
+			FullAccessPrompt: true,
+		})
+		if err != nil || decision != security.ApprovalAllowSession {
+			t.Fatalf("PromptApproval() = (%q, %v), want (%q, nil)", decision, err, security.ApprovalAllowSession)
+		}
+		rendered := output.String()
+		if !strings.Contains(rendered, "Full access (ask once for session)") || !strings.Contains(rendered, "[A] Allow & full access") {
+			t.Fatalf("unexpected ask-once prompt output:\n%s", rendered)
+		}
+	})
+}

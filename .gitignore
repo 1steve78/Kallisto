@@ -2,6 +2,7 @@
 mcp-hub
 bin/
 sandbox-worker/target/
+.gomodcache/
 
 # Runtime logs and engagement workspaces
 .mcp-hub/
@@ -12,6 +13,7 @@ replays/
 # Environment & secrets
 .env
 .env.*
+secrets/
 
 # Local configuration
 config.local.yaml
@@ -19,6 +21,8 @@ config.local.yaml
 # IDE
 .idea/
 .vscode/
+!.vscode/
+!.vscode/mcp.json
 
 # OS
 .DS_Storeto

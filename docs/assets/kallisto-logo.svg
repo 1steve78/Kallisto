@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Kallisto Logo">
+  <!-- Kallisto Detailed 2D Cyber-Scarab / Beetle Emblem -->
+  <!-- Strictly flat 2D vector geometry, strictly 2 colors: #0F172A and #22D3EE -->
+  <!-- Technical Callisto Orbital Reticle -->
+  <g>
+    <path d="M 229.92 480.4 A 214 214 0 0 1 175.83 466.42 L 178.46 459.93 A 207 207 0 0 0 230.77 473.46 Z" fill="#22D3EE" />
+    <path d="M 43.6 241.92 A 214 214 0 0 1 87.37 136.25 L 92.88 140.56 A 207 207 0 0 0 50.54 242.77 Z" fill="#22D3EE" />
+    <path d="M 162.19 75.66 A 214 214 0 0 1 200.61 61.29 L 202.42 68.05 A 207 207 0 0 0 165.26 81.95 Z" fill="#22D3EE" />
+    <path d="M 311.39 61.29 A 214 214 0 0 1 349.81 75.66 L 346.74 81.95 A 207 207 0 0 0 309.58 68.05 Z" fill="#22D3EE" />
+    <path d="M 424.63 136.25 A 214 214 0 0 1 468.4 241.92 L 461.46 242.77 A 207 207 0 0 0 419.12 140.56 Z" fill="#22D3EE" />
+    <path d="M 336.17 466.42 A 214 214 0 0 1 282.08 480.4 L 281.23 473.46 A 207 207 0 0 0 333.54 459.93 Z" fill="#22D3EE" />
+    <path d="M 66.24 227.67 A 194 194 0 0 1 93.3 162.34 L 96.65 164.52 A 190 190 0 0 0 70.15 228.5 Z" fill="#22D3EE" />
+    <path d="M 418.7 162.34 A 194 194 0 0 1 445.76 227.67 L 441.85 228.5 A 190 190 0 0 0 415.35 164.52 Z" fill="#22D3EE" />
+    <path d="M 60.44 221.51 L 41.03 216.67 L 42.1 212.4 L 61.5 217.24 Z" fill="#22D3EE" />
+    <path d="M 80.83 169.41 L 63.51 159.41 L 65.71 155.59 L 83.03 165.59 Z" fill="#22D3EE" />
+    <path d="M 428.97 165.59 L 446.29 155.59 L 448.49 159.41 L 431.17 169.41 Z" fill="#22D3EE" />
+    <path d="M 450.5 217.24 L 469.9 212.4 L 470.97 216.67 L 451.56 221.51 Z" fill="#22D3EE" />
+    <circle cx="177.15" cy="463.17" r="7" fill="#0F172A" />
+    <circle cx="177.15" cy="463.17" r="4.5" fill="#22D3EE" />
+    <circle cx="47.07" cy="242.35" r="7" fill="#0F172A" />
+    <circle cx="47.07" cy="242.35" r="4.5" fill="#22D3EE" />
+    <circle cx="90.12" cy="138.4" r="7" fill="#0F172A" />
+    <circle cx="90.12" cy="138.4" r="4.5" fill="#22D3EE" />
+    <circle cx="421.88" cy="138.4" r="7" fill="#0F172A" />
+    <circle cx="421.88" cy="138.4" r="4.5" fill="#22D3EE" />
+    <circle cx="464.93" cy="242.35" r="7" fill="#0F172A" />
+    <circle cx="464.93" cy="242.35" r="4.5" fill="#22D3EE" />
+    <circle cx="334.85" cy="463.17" r="7" fill="#0F172A" />
+    <circle cx="334.85" cy="463.17" r="4.5" fill="#22D3EE" />
+  </g>
+  <!-- Articulated 6-Segment Biomechanical Legs -->
+  <g>
+    <path d="M 184 196 L 150 186 L 118 162 L 124 148 L 110 148 L 96 114 L 82 108 L 94 100 L 80 88 L 92 86 L 84 62 L 62 54 L 84 48 L 94 30 L 98 52 L 110 96 L 128 138 L 160 162 L 194 174 Z" fill="#22D3EE" />
+    <path d="M 328 196 L 362 186 L 394 162 L 388 148 L 402 148 L 416 114 L 430 108 L 418 100 L 432 88 L 420 86 L 428 62 L 450 54 L 428 48 L 418 30 L 414 52 L 402 96 L 384 138 L 352 162 L 318 174 Z" fill="#22D3EE" />
+    <path d="M 178 186 L 148 176 L 130 160 L 136 152 L 162 170 L 184 178 Z" fill="#0F172A" />
+    <path d="M 334 186 L 364 176 L 382 160 L 376 152 L 350 170 L 328 178 Z" fill="#0F172A" />
+    <path d="M 112 136 L 100 104 L 106 98 L 118 130 Z" fill="#0F172A" />
+    <path d="M 400 136 L 412 104 L 406 98 L 394 130 Z" fill="#0F172A" />
+    <circle cx="122" cy="152" r="4.5" fill="#22D3EE" />
+    <circle cx="390" cy="152" r="4.5" fill="#22D3EE" />
+    <path d="M 164 256 L 118 252 L 90 264 L 78 304 L 64 312 L 74 322 L 64 344 L 48 356 L 66 356 L 68 376 L 76 354 L 92 322 L 82 316 L 96 306 L 106 276 L 146 274 L 168 278 Z" fill="#22D3EE" />
+    <path d="M 348 256 L 394 252 L 422 264 L 434 304 L 448 312 L 438 322 L 448 344 L 464 356 L 446 356 L 444 376 L 436 354 L 420 322 L 430 316 L 416 306 L 406 276 L 366 274 L 344 278 Z" fill="#22D3EE" />
+    <path d="M 156 263 L 116 260 L 100 267 L 104 273 L 144 270 L 158 272 Z" fill="#0F172A" />
+    <path d="M 356 263 L 396 260 L 412 267 L 408 273 L 368 270 L 354 272 Z" fill="#0F172A" />
+    <path d="M 92 282 L 82 310 L 88 313 L 98 285 Z" fill="#0F172A" />
+    <path d="M 420 282 L 430 310 L 424 313 L 414 285 Z" fill="#0F172A" />
+    <circle cx="98" cy="268" r="4.5" fill="#22D3EE" />
+    <circle cx="414" cy="268" r="4.5" fill="#22D3EE" />
+    <path d="M 178 336 L 136 352 L 104 382 L 106 422 L 92 434 L 108 438 L 112 464 L 100 480 L 118 474 L 128 490 L 128 468 L 128 434 L 118 426 L 124 392 L 152 368 L 190 354 Z" fill="#22D3EE" />
+    <path d="M 334 336 L 376 352 L 408 382 L 406 422 L 420 434 L 404 438 L 400 464 L 412 480 L 394 474 L 384 490 L 384 468 L 384 434 L 394 426 L 388 392 L 360 368 L 322 354 Z" fill="#22D3EE" />
+    <path d="M 176 344 L 140 358 L 116 382 L 122 388 L 148 364 L 182 350 Z" fill="#0F172A" />
+    <path d="M 336 344 L 372 358 L 396 382 L 390 388 L 364 364 L 330 350 Z" fill="#0F172A" />
+    <path d="M 112 394 L 114 426 L 120 424 L 118 392 Z" fill="#0F172A" />
+    <path d="M 400 394 L 398 426 L 392 424 L 394 392 Z" fill="#0F172A" />
+    <circle cx="114" cy="384" r="4.5" fill="#22D3EE" />
+    <circle cx="398" cy="384" r="4.5" fill="#22D3EE" />
+  </g>
+  <!-- Serrated Mandibles & Segmented Antennae -->
+  <g>
+    <path d="M 212 138 L 184 126 L 168 102 L 152 92 L 142 66 L 150 62 L 160 86 L 176 96 L 190 118 L 216 128 Z" fill="#22D3EE" />
+    <path d="M 300 138 L 328 126 L 344 102 L 360 92 L 370 66 L 362 62 L 352 86 L 336 96 L 322 118 L 296 128 Z" fill="#22D3EE" />
+    <circle cx="172" cy="99" r="5.5" fill="#0F172A" />
+    <circle cx="340" cy="99" r="5.5" fill="#0F172A" />
+    <circle cx="172" cy="99" r="3.2" fill="#22D3EE" />
+    <circle cx="340" cy="99" r="3.2" fill="#22D3EE" />
+    <circle cx="144" cy="60" r="7.5" fill="#22D3EE" />
+    <circle cx="368" cy="60" r="7.5" fill="#22D3EE" />
+    <circle cx="144" cy="60" r="3.2" fill="#0F172A" />
+    <circle cx="368" cy="60" r="3.2" fill="#0F172A" />
+    <path d="M 230 118 C 198 104 188 64 222 32 C 214 54 216 70 224 78 L 234 74 L 228 84 L 238 86 L 232 95 L 242 98 L 236 107 L 246 112 Z" fill="#22D3EE" />
+    <path d="M 282 118 C 314 104 324 64 290 32 C 298 54 296 70 288 78 L 278 74 L 284 84 L 274 86 L 280 95 L 270 98 L 276 107 L 266 112 Z" fill="#22D3EE" />
+    <path d="M 224 108 C 204 94 200 68 214 48 C 208 68 212 90 230 104 Z" fill="#0F172A" />
+    <path d="M 288 108 C 308 94 312 68 298 48 C 304 68 300 90 282 104 Z" fill="#0F172A" />
+    <path d="M 256 46 L 260 56 L 270 60 L 260 64 L 256 74 L 252 64 L 242 60 L 252 56 Z" fill="#22D3EE" />
+  </g>
+  <!-- Armored Exoskeleton, Scutellum, Elytra & Cyber-Circuitry -->
+  <g>
+    <path d="M 256 102 L 288 110 L 306 134 L 310 160 L 360 186 L 366 214 L 352 248 L 372 282 L 364 344 L 344 396 L 300 444 L 256 480 L 212 444 L 168 396 L 148 344 L 140 282 L 160 248 L 146 214 L 152 186 L 202 160 L 206 134 L 224 110 Z" fill="#22D3EE" />
+    <path d="M 256 112 L 282 118 L 296 138 L 298 158 L 214 158 L 216 138 L 230 118 Z" fill="#0F172A" />
+    <path d="M 256 118 L 274 128 L 268 136 L 256 128 L 244 136 L 238 128 Z" fill="#22D3EE" />
+    <path d="M 256 138 L 266 148 L 256 154 L 246 148 Z" fill="#22D3EE" />
+    <path d="M 218 142 L 230 134 L 242 144 L 234 154 L 220 152 Z" fill="#22D3EE" />
+    <path d="M 294 142 L 282 134 L 270 144 L 278 154 L 292 152 Z" fill="#22D3EE" />
+    <path d="M 224 144 L 231 139 L 237 145 L 232 150 Z" fill="#0F172A" />
+    <path d="M 288 144 L 281 139 L 275 145 L 280 150 Z" fill="#0F172A" />
+    <circle cx="231" cy="144" r="2.2" fill="#22D3EE" />
+    <circle cx="281" cy="144" r="2.2" fill="#22D3EE" />
+    <path d="M 164 192 L 206 170 L 216 170 L 204 238 L 170 238 L 158 212 Z" fill="#0F172A" />
+    <path d="M 348 192 L 306 170 L 296 170 L 308 238 L 342 238 L 354 212 Z" fill="#0F172A" />
+    <path d="M 168 198 L 196 184 L 198 190 L 170 204 Z" fill="#22D3EE" />
+    <path d="M 344 198 L 316 184 L 314 190 L 342 204 Z" fill="#22D3EE" />
+    <path d="M 168 212 L 196 198 L 198 204 L 170 218 Z" fill="#22D3EE" />
+    <path d="M 344 212 L 316 198 L 314 204 L 342 218 Z" fill="#22D3EE" />
+    <path d="M 168 226 L 196 212 L 198 218 L 170 232 Z" fill="#22D3EE" />
+    <path d="M 344 226 L 316 212 L 314 218 L 342 232 Z" fill="#22D3EE" />
+    <path d="M 222 170 L 290 170 L 300 238 L 212 238 Z" fill="#0F172A" />
+    <path d="M 214 176 L 238 176 L 228 230 L 218 230 Z" fill="#22D3EE" />
+    <path d="M 298 176 L 274 176 L 284 230 L 294 230 Z" fill="#22D3EE" />
+    <path d="M 218 182 L 233 182 L 226 224 L 221 224 Z" fill="#0F172A" />
+    <path d="M 294 182 L 279 182 L 286 224 L 291 224 Z" fill="#0F172A" />
+    <path d="M 234 190 A 24 24 0 1 0 278 190 A 19 19 0 1 1 234 190 Z" fill="#22D3EE" />
+    <circle cx="256" cy="196" r="5" fill="#22D3EE" />
+    <path d="M 240 246 L 272 246 L 256 272 Z" fill="#0F172A" />
+    <path d="M 248 250 L 264 250 L 256 263 Z" fill="#22D3EE" />
+    <path d="M 170 250 L 234 250 L 248 276 L 248 300 L 154 286 L 164 262 Z" fill="#0F172A" />
+    <path d="M 342 250 L 278 250 L 264 276 L 264 300 L 358 286 L 348 262 Z" fill="#0F172A" />
+    <path d="M 154 294 L 248 308 L 248 386 L 178 378 L 158 340 Z" fill="#0F172A" />
+    <path d="M 358 294 L 264 308 L 264 386 L 334 378 L 354 340 Z" fill="#0F172A" />
+    <path d="M 182 386 L 248 394 L 248 442 L 214 424 L 190 398 Z" fill="#0F172A" />
+    <path d="M 330 386 L 264 394 L 264 442 L 298 424 L 322 398 Z" fill="#0F172A" />
+    <circle cx="256" cy="296" r="6.5" fill="#0F172A" />
+    <circle cx="256" cy="296" r="3.5" fill="#22D3EE" />
+    <circle cx="256" cy="348" r="6.5" fill="#0F172A" />
+    <circle cx="256" cy="348" r="3.5" fill="#22D3EE" />
+    <circle cx="256" cy="404" r="6.5" fill="#0F172A" />
+    <circle cx="256" cy="404" r="3.5" fill="#22D3EE" />
+    <path d="M 172 262 L 222 262 L 230 274 L 224 278 L 218 268 L 169 268 Z" fill="#22D3EE" />
+    <path d="M 340 262 L 290 262 L 282 274 L 288 278 L 294 268 L 343 268 Z" fill="#22D3EE" />
+    <circle cx="232" cy="282" r="4.5" fill="#22D3EE" />
+    <circle cx="280" cy="282" r="4.5" fill="#22D3EE" />
+    <path d="M 164 276 L 194 276 L 202 284 L 194 288 L 189 282 L 162 282 Z" fill="#22D3EE" />
+    <path d="M 348 276 L 318 276 L 310 284 L 318 288 L 323 282 L 350 282 Z" fill="#22D3EE" />
+    <path d="M 248 344 L 204 314 L 197 322 L 248 358 Z" fill="#22D3EE" />
+    <path d="M 264 344 L 308 314 L 315 322 L 264 358 Z" fill="#22D3EE" />
+    <circle cx="195" cy="315" r="6.2" fill="#22D3EE" />
+    <circle cx="317" cy="315" r="6.2" fill="#22D3EE" />
+    <circle cx="195" cy="315" r="2.6" fill="#0F172A" />
+    <circle cx="317" cy="315" r="2.6" fill="#0F172A" />
+    <path d="M 248 352 L 206 384 L 214 392 L 248 366 Z" fill="#22D3EE" />
+    <path d="M 264 352 L 306 384 L 298 392 L 264 366 Z" fill="#22D3EE" />
+    <circle cx="204" cy="390" r="6.2" fill="#22D3EE" />
+    <circle cx="308" cy="390" r="6.2" fill="#22D3EE" />
+    <circle cx="204" cy="390" r="2.6" fill="#0F172A" />
+    <circle cx="308" cy="390" r="2.6" fill="#0F172A" />
+    <path d="M 248 324 L 225 304 L 175 304 L 172 310 L 222 310 L 248 332 Z" fill="#22D3EE" />
+    <path d="M 264 324 L 287 304 L 337 304 L 340 310 L 290 310 L 264 332 Z" fill="#22D3EE" />
+    <circle cx="170" cy="307" r="4.2" fill="#22D3EE" />
+    <circle cx="342" cy="307" r="4.2" fill="#22D3EE" />
+    <path d="M 166 328 L 186 328 L 206 348 L 186 368 L 178 364 L 196 348 L 182 334 L 166 334 Z" fill="#22D3EE" />
+    <path d="M 346 328 L 326 328 L 306 348 L 326 368 L 334 364 L 316 348 L 330 334 L 346 334 Z" fill="#22D3EE" />
+    <circle cx="178" cy="368" r="4.5" fill="#22D3EE" />
+    <circle cx="334" cy="368" r="4.5" fill="#22D3EE" />
+    <path d="M 248 374 L 230 388 L 236 392 L 248 382 Z" fill="#22D3EE" />
+    <path d="M 264 374 L 282 388 L 276 392 L 264 382 Z" fill="#22D3EE" />
+    <path d="M 198 398 L 238 404 L 238 412 L 204 406 Z" fill="#22D3EE" />
+    <path d="M 314 398 L 274 404 L 274 412 L 308 406 Z" fill="#22D3EE" />
+    <path d="M 210 414 L 240 420 L 240 428 L 216 422 Z" fill="#22D3EE" />
+    <path d="M 302 414 L 272 420 L 272 428 L 296 422 Z" fill="#22D3EE" />
+    <path d="M 256 470 L 278 450 L 270 444 L 256 458 L 242 444 L 234 450 Z" fill="#0F172A" />
+    <path d="M 256 464 L 266 454 L 256 448 L 246 454 Z" fill="#22D3EE" />
+  </g>
+</svg>

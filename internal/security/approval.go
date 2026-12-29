@@ -33,18 +33,38 @@ const (
 type ApprovalDecision string
 
 const (
-	ApprovalAllow ApprovalDecision = "ALLOW"
-	ApprovalDeny  ApprovalDecision = "DENY"
+	ApprovalAllow        ApprovalDecision = "ALLOW"
+	ApprovalAllowSession ApprovalDecision = "ALLOW_SESSION"
+	ApprovalDeny         ApprovalDecision = "DENY"
+)
+
+type ApprovalMode string
+
+const (
+	ApprovalModePrompt     ApprovalMode = "prompt"
+	ApprovalModeFullAccess ApprovalMode = "full_access"
+)
+
+type ApprovalOutcome string
+
+const (
+	ApprovalOutcomeAutoAllowed    ApprovalOutcome = "auto_allowed"
+	ApprovalOutcomeUserApproved   ApprovalOutcome = "user_approved"
+	ApprovalOutcomeSessionGranted ApprovalOutcome = "session_granted"
+	ApprovalOutcomeFullAccessAuto ApprovalOutcome = "full_access_auto"
+	ApprovalOutcomeUserDenied     ApprovalOutcome = "user_denied"
+	ApprovalOutcomePolicyBlocked  ApprovalOutcome = "policy_blocked"
 )
 
 type ApprovalRequest struct {
-	CallID    string
-	ToolName  string
-	Category  PermissionCategory
-	RiskLevel RiskLevel
-	Workspace string
-	Args      map[string]any
-	Reason    string
+	CallID           string
+	ToolName         string
+	Category         PermissionCategory
+	RiskLevel        RiskLevel
+	Workspace        string
+	Args             map[string]any
+	Reason           string
+	FullAccessPrompt bool
 }
 
 type ApprovalReceipt struct {
@@ -61,31 +81,85 @@ type ApprovalPrompter interface {
 type ApprovalPromptFunc func(ctx context.Context, req ApprovalRequest) (bool, error)
 
 type ApprovalManager struct {
-	mu          sync.Mutex
-	prompter    ApprovalPrompter
-	receipts    map[string]*ApprovalReceipt // keyed by CallID
-	usedCallIDs map[string]struct{}
+	mu                sync.Mutex
+	prompter          ApprovalPrompter
+	mode              ApprovalMode
+	fullAccessGranted bool
+	receipts          map[string]*ApprovalReceipt // keyed by CallID
+	usedCallIDs       map[string]struct{}
 }
 
 func NewApprovalManager(prompter ApprovalPrompter) *ApprovalManager {
+	return NewApprovalManagerWithMode(prompter, ApprovalModePrompt)
+}
+
+func NewApprovalManagerWithMode(prompter ApprovalPrompter, mode ApprovalMode) *ApprovalManager {
+	if mode != ApprovalModeFullAccess {
+		mode = ApprovalModePrompt
+	}
 	return &ApprovalManager{
 		prompter:    prompter,
+		mode:        mode,
 		receipts:    make(map[string]*ApprovalReceipt),
 		usedCallIDs: make(map[string]struct{}),
 	}
 }
 
+func (m *ApprovalManager) Mode() ApprovalMode {
+	if m == nil {
+		return ApprovalModePrompt
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.mode
+}
+
+func (m *ApprovalManager) SetMode(mode ApprovalMode) {
+	if m == nil {
+		return
+	}
+	if mode != ApprovalModeFullAccess {
+		mode = ApprovalModePrompt
+	}
+	m.mu.Lock()
+	m.mode = mode
+	m.mu.Unlock()
+}
+
+func (m *ApprovalManager) IsFullAccessGranted() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.fullAccessGranted
+}
+
+func (m *ApprovalManager) SetFullAccess(enabled bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.fullAccessGranted = enabled
+	m.mu.Unlock()
+}
+
 func (m *ApprovalManager) Authorize(ctx context.Context, callID string, req ToolRequest, eval EvaluationResult, workspaceRoot string) error {
+	_, err := m.AuthorizeDetailed(ctx, callID, req, eval, workspaceRoot)
+	return err
+}
+
+func (m *ApprovalManager) AuthorizeDetailed(ctx context.Context, callID string, req ToolRequest, eval EvaluationResult, workspaceRoot string) (ApprovalOutcome, error) {
 	switch eval.Decision {
 	case DecisionAllow:
-		return nil
+		return ApprovalOutcomeAutoAllowed, nil
 
 	case DecisionDeny:
-		return fmt.Errorf("policy denied execution: %s", eval.Reason)
+		return ApprovalOutcomePolicyBlocked, fmt.Errorf("policy denied execution: %s", eval.Reason)
 
 	case DecisionRequireApproval:
 		if callID == "" {
-			return ErrInvalidCallID
+			return ApprovalOutcomeUserDenied, ErrInvalidCallID
 		}
 
 		argsToBind := eval.SanitizedArgs
@@ -93,51 +167,84 @@ func (m *ApprovalManager) Authorize(ctx context.Context, callID string, req Tool
 			argsToBind = req.Args
 		}
 
-		receipt, err := m.RequestApproval(ctx, ApprovalRequest{
-			CallID:    callID,
-			ToolName:  req.ToolName,
-			Category:  eval.Category,
-			RiskLevel: mapCategoryToRisk(eval.Category),
-			Workspace: workspaceRoot,
-			Args:      argsToBind,
-			Reason:    eval.Reason,
+		m.mu.Lock()
+		if _, used := m.usedCallIDs[callID]; used {
+			m.mu.Unlock()
+			return ApprovalOutcomeUserDenied, ErrApprovalAlreadyUsed
+		}
+		if m.fullAccessGranted {
+			if _, err := fingerprintInvocation(req.ToolName, workspaceRoot, argsToBind); err != nil {
+				m.mu.Unlock()
+				return ApprovalOutcomeUserDenied, fmt.Errorf("failed to bind approval arguments: %w", err)
+			}
+			m.usedCallIDs[callID] = struct{}{}
+			m.mu.Unlock()
+			return ApprovalOutcomeFullAccessAuto, nil
+		}
+		askOnceFullAccess := m.mode == ApprovalModeFullAccess
+		m.mu.Unlock()
+
+		receipt, grantSession, err := m.requestApprovalInternal(ctx, ApprovalRequest{
+			CallID:           callID,
+			ToolName:         req.ToolName,
+			Category:         eval.Category,
+			RiskLevel:        mapCategoryToRisk(eval.Category),
+			Workspace:        workspaceRoot,
+			Args:             argsToBind,
+			Reason:           eval.Reason,
+			FullAccessPrompt: askOnceFullAccess,
 		})
 		if err != nil {
-			return err
+			return ApprovalOutcomeUserDenied, err
 		}
-		return m.VerifyAndConsume(receipt.CallID, req.ToolName, workspaceRoot, argsToBind)
+		if err := m.VerifyAndConsume(receipt.CallID, req.ToolName, workspaceRoot, argsToBind); err != nil {
+			return ApprovalOutcomeUserDenied, err
+		}
+
+		if grantSession || askOnceFullAccess {
+			m.mu.Lock()
+			m.fullAccessGranted = true
+			m.mu.Unlock()
+			return ApprovalOutcomeSessionGranted, nil
+		}
+		return ApprovalOutcomeUserApproved, nil
 
 	default:
-		return fmt.Errorf("fail-closed on unknown policy decision: %q", eval.Decision)
+		return ApprovalOutcomePolicyBlocked, fmt.Errorf("fail-closed on unknown policy decision: %q", eval.Decision)
 	}
 }
 
 func (m *ApprovalManager) RequestApproval(ctx context.Context, req ApprovalRequest) (*ApprovalReceipt, error) {
+	receipt, _, err := m.requestApprovalInternal(ctx, req)
+	return receipt, err
+}
+
+func (m *ApprovalManager) requestApprovalInternal(ctx context.Context, req ApprovalRequest) (*ApprovalReceipt, bool, error) {
 	if req.CallID == "" {
-		return nil, ErrInvalidCallID
+		return nil, false, ErrInvalidCallID
 	}
 
 	m.mu.Lock()
 	if _, used := m.usedCallIDs[req.CallID]; used {
 		m.mu.Unlock()
-		return nil, ErrApprovalAlreadyUsed
+		return nil, false, ErrApprovalAlreadyUsed
 	}
 	m.mu.Unlock()
 
 	if m.prompter == nil {
-		return nil, ErrNoApprovalPrompt
+		return nil, false, ErrNoApprovalPrompt
 	}
 	decision, err := m.prompter.PromptApproval(ctx, req)
 	if err != nil {
 
-		return nil, fmt.Errorf("approval prompt failed (fail-closed): %w", err)
+		return nil, false, fmt.Errorf("approval prompt failed (fail-closed): %w", err)
 	}
 
 	switch decision {
-	case ApprovalAllow:
+	case ApprovalAllow, ApprovalAllowSession:
 		fp, err := fingerprintInvocation(req.ToolName, req.Workspace, req.Args)
 		if err != nil {
-			return nil, fmt.Errorf("failed to bind approval arguments: %w", err)
+			return nil, false, fmt.Errorf("failed to bind approval arguments: %w", err)
 		}
 
 		receipt := &ApprovalReceipt{
@@ -151,12 +258,12 @@ func (m *ApprovalManager) RequestApproval(ctx context.Context, req ApprovalReque
 		m.receipts[req.CallID] = receipt
 		m.mu.Unlock()
 
-		return receipt, nil
+		return receipt, decision == ApprovalAllowSession, nil
 
 	case ApprovalDeny:
-		return nil, ErrApprovalDenied
+		return nil, false, ErrApprovalDenied
 	default:
-		return nil, fmt.Errorf("%w : %q", ErrInvalidDecision, decision)
+		return nil, false, fmt.Errorf("%w : %q", ErrInvalidDecision, decision)
 	}
 }
 
